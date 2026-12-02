@@ -16849,7 +16849,7 @@ void updateBluetoothStatus(bool status) {
 const int MAX_DISPLAY_LINES = 7;  // Affiche 10 lignes à la fois dans GeneralInfo
 
 File myFile;
-char logFileName[24];
+char logFileName[64];
 int totalNetworks   = 0;
 unsigned long lastLog = 0;
 int currentScreen   = 1;  // 1=GeneralInfo, 2=ReceivedData
@@ -16913,8 +16913,8 @@ void OnDataRecv(const uint8_t* mac, const uint8_t* incomingData, int len) {
         String SSIDString = myData.ssid;
         SSIDString.replace(",", ".");           logFile.print(SSIDString); logFile.print(",");
         logFile.print(myData.encryptionType);   logFile.print(",");
-        logFile.printf("%04d-%02d-%02d-%02d-%02d-%02d,",
-                       gps.date.year(), gps.date.month(),
+        logFile.printf("%04d-%02d-%02d %02d:%02d:%02d,",
+                       gps.date.year(), gps.date.month(), gps.date.day(),
                        gps.time.hour(), gps.time.minute(),
                        gps.time.second());
         logFile.print(myData.channel);           logFile.print(",");
@@ -16947,7 +16947,7 @@ void OnDataRecv(const uint8_t* mac, const uint8_t* incomingData, int len) {
 // Choix du nom de fichier pour le log CSV
 void updateFileName() {
     for (int i = 0; i < MAX_LOG_FILES; i++) {
-        sprintf(logFileName, "%s%d.%s", LOG_FILE_PREFIX, i, LOG_FILE_SUFFIX);
+        snprintf(logFileName, sizeof(logFileName), "%s%d.%s", LOG_FILE_PREFIX, i, LOG_FILE_SUFFIX);
         if (!SD.exists(logFileName)) {
             Serial.println(F("New file name chosen:"));
             Serial.println(logFileName);
@@ -37221,8 +37221,8 @@ void c5_uartEnd() {
   uartAuto.end();
   g_c5_uart_on = false;
 
-  // Restore GPS (comme ton code existant)
-  cardgps.begin(baudrate_gps, SERIAL_8N1, 1, -1);
+  // Restore GPS using the active board/config pins
+  cardgps.begin(baudrate_gps, SERIAL_8N1, gpsRxPin, gpsTxPin);
 
   Serial.println("[C5] UART stopped, GPS restored");
 }
