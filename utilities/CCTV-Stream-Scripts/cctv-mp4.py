@@ -30,6 +30,8 @@ if not cap_test.isOpened():
     sys.exit(1)
 
 FPS = cap_test.get(cv2.CAP_PROP_FPS)
+if not FPS or FPS <= 0:
+    FPS = 25.0  # many containers/codecs report FPS=0; avoid ZeroDivisionError
 BASE_FRAME_TIME = 1.0 / FPS
 FRAME_TIME = BASE_FRAME_TIME / SPEED
 TOTAL_FRAMES = int(cap_test.get(cv2.CAP_PROP_FRAME_COUNT))
