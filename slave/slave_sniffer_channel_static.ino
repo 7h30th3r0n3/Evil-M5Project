@@ -275,6 +275,9 @@ void wifi_sniffer_packet_handler(void* buf, wifi_promiscuous_pkt_type_t type) {
   wifi_promiscuous_pkt_t *snifferPacket = (wifi_promiscuous_pkt_t*)buf;
   const uint8_t *payload = snifferPacket->payload;
   uint16_t len = snifferPacket->rx_ctrl.sig_len;
+  // Reject runt frames (header reads below) and oversize frames: the capture
+  // buffers are MAX_FRAME_SIZE, and sig_len is otherwise trusted blindly.
+  if (len < 24 || len > MAX_FRAME_SIZE) return;
   uint16_t frameControl = ((uint16_t)payload[1] << 8) | payload[0];
 
   uint8_t bssid[6];
