@@ -490,6 +490,10 @@ public:
     bool read_string(char* out, size_t out_cap) {
         uint64_t sz;
         if (!read_varint(sz)) return false;
+        if (out_cap == 0) return false;
+        // Bound the read to the remaining input, mirroring read_bytes(): without
+        // this check a large declared length reads past the packet buffer.
+        if (pos + sz > len) { pos += (size_t)sz; return false; }
         size_t copy = (sz < out_cap - 1) ? (size_t)sz : out_cap - 1;
         memcpy(out, buf + pos, copy);
         out[copy] = '\0';

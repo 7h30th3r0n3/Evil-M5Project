@@ -133,8 +133,11 @@ static bool lpParseType3(const uint8_t* b, int len, String& outLine) {
   field(20, ntL, ntO);   // NtChallengeResponse
   field(28, domL, domO); // DomainName
   field(36, usrL, usrO); // UserName
-  if (ntO + ntL > (uint32_t)len || ntL < 24) return false;
-  if (domO + domL > (uint32_t)len || usrO + usrL > (uint32_t)len) return false;
+  // Offsets are attacker-controlled 32-bit values; validate without additions
+  // that can wrap (off+len could overflow past len and pass a naive check).
+  uint32_t ulen = (uint32_t)len;
+  if (ntL < 24 || ntO > ulen || ntL > ulen - ntO) return false;
+  if (domO > ulen || domL > ulen - domO || usrO > ulen || usrL > ulen - usrO) return false;
   String user = lpUtf16(b + usrO, usrL);
   String dom  = lpUtf16(b + domO, domL);
   const uint8_t* nt = b + ntO;
@@ -142,7 +145,7 @@ static bool lpParseType3(const uint8_t* b, int len, String& outLine) {
   if (ntL == 24) {
     // NetNTLMv1 (hashcat -m 5500) : user::domain:LMresp:NTresp:serverchallenge
     String ntResp = lpHex(nt, 24);
-    String lmResp = (lmL == 24 && lmO + lmL <= (uint32_t)len) ? lpHex(b + lmO, 24) : ntResp;
+    String lmResp = (lmL == 24 && lmO <= ulen && lmL <= ulen - lmO) ? lpHex(b + lmO, 24) : ntResp;
     outLine = user + "::" + dom + ":" + lmResp + ":" + ntResp + ":" + chal;
   } else {
     // NetNTLMv2 (hashcat -m 5600) : user::domain:serverchallenge:NTProof:blob
@@ -181,9 +184,10 @@ static void lpNoteCapture(const uint8_t* b, int len) {
   uint16_t dL, uL, wL; uint32_t dO, uO, wO;
   fld(28, dL, dO); fld(36, uL, uO); fld(44, wL, wO);
   lpCapUser[0] = lpCapDom[0] = 0; strcpy(lpCapMach, "?");
-  if (uO + uL <= (uint32_t)len) lpUtf16c(b + uO, uL, lpCapUser, sizeof lpCapUser);
-  if (dO + dL <= (uint32_t)len) lpUtf16c(b + dO, dL, lpCapDom, sizeof lpCapDom);
-  if (wL && wO + wL <= (uint32_t)len) lpUtf16c(b + wO, wL, lpCapMach, sizeof lpCapMach);
+  uint32_t ulen = (uint32_t)len;   // non-wrapping bounds (off+len could overflow)
+  if (uO <= ulen && uL <= ulen - uO) lpUtf16c(b + uO, uL, lpCapUser, sizeof lpCapUser);
+  if (dO <= ulen && dL <= ulen - dO) lpUtf16c(b + dO, dL, lpCapDom, sizeof lpCapDom);
+  if (wL && wO <= ulen && wL <= ulen - wO) lpUtf16c(b + wO, wL, lpCapMach, sizeof lpCapMach);
   snprintf(lpCapLog[lpCapLogHead], 56, "%s\\%s @ %s",
            lpCapDom[0] ? lpCapDom : "?", lpCapUser[0] ? lpCapUser : "?", lpCapMach);
   lpCapLogHead = (lpCapLogHead + 1) % LP_CAP_RING;

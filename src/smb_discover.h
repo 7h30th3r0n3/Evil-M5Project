@@ -578,16 +578,18 @@ public:
             std::vector<uint8_t> rx; uint32_t st=recv(rx);
             if(st==NT_NO_MORE_FILES) break;
             if(st!=NT_SUCCESS){ if(out.empty()) ok=false; break; }
+            if(rx.size()<72) break;
             uint16_t off=smbGet16(&rx[64+2]); uint32_t len=smbGet32(&rx[64+4]);
-            if((uint32_t)off+len>rx.size()) break;
+            if(off>rx.size() || len>rx.size()-off) break;   // non-wrapping bounds
             const uint8_t* p=&rx[off]; uint32_t pos=0;
             while(pos<len){
                 const uint8_t* e=p+pos;
+                if(pos+64>len) break;                         // fixed record header must fit
                 uint32_t next=smbGet32(e+0);
                 uint64_t eof=smbGet64(e+40);
                 uint32_t attr=smbGet32(e+56);
                 uint32_t nameLen=smbGet32(e+60);
-                if(64+nameLen> len-pos+64) { /*bounds*/ }
+                if(pos+64+(uint64_t)nameLen>len) break;       // name must fit (was an empty if-body)
                 String nm=smbU16ToAscii(e+64,nameLen);
                 if(nm!="."&&nm!=".."){
                     SmbEntry se; se.name=nm; se.isDir=(attr&0x10)!=0; se.size=eof; out.push_back(se);

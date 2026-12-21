@@ -1085,6 +1085,9 @@ static bool dm_capture(const uint8_t* data, int len) {
     if (len < off + 1 + PC_CIPHER_MAC_SIZE) return false;
     if (data[off] != g_pubchan.hash) return false;
     uint8_t plain[192];
+    // decrypt() writes (src_len - PC_CIPHER_MAC_SIZE) bytes into plain[] with no
+    // capacity check; reject any frame whose ciphertext would overflow the buffer.
+    if ((len - (off + 1)) - PC_CIPHER_MAC_SIZE > (int)sizeof(plain)) return false;
     int plen = MACThenDecrypt(g_pubchan.secret, plain, &data[off + 1], len - (off + 1));
     if (plen <= 5 || plain[4] != 0) return false;
     uint32_t msg_ts = 0;
