@@ -843,6 +843,7 @@ static void wifi_sniffer_packet_handler(void *buf, wifi_promiscuous_pkt_type_t) 
   auto          *pkt  = (wifi_promiscuous_pkt_t *)buf;
   const uint8_t *pl   = pkt->payload;
   int            len  = pkt->rx_ctrl.sig_len;
+  if (len < 24 || len > MAX_FRAME_SIZE) return;   // reject runts/oversize (buffers are MAX_FRAME_SIZE)
   uint16_t       fc   = (pl[1] << 8) | pl[0];
   uint8_t        bssid[6];
   extractBSSID(pl, fc, bssid);
