@@ -11,7 +11,8 @@ def get_city_coordinates(city_name):
         "format": "json",
         "limit": 1
     }
-    response = requests.get(nominatim_url, params=params)
+    response = requests.get(nominatim_url, params=params,
+                            headers={"User-Agent": "Evil-M5Project-WigleOpenFinder"}, timeout=15)
     if response.status_code == 200 and response.json():
         first_result = response.json()[0]
         lat = float(first_result['lat'])
@@ -36,7 +37,7 @@ def search_open_networks(lat, lon, api_token):
         "longrange2": lon_east,
         "encryption": "none"
     }
-    response = requests.get(url, headers=headers, params=params)
+    response = requests.get(url, headers=headers, params=params, timeout=15)
     if response.status_code == 200:
         data = response.json()
         return data

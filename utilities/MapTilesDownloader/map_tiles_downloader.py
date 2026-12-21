@@ -69,6 +69,8 @@ def geocode_place(name):
     hit = res[0]
     # Nominatim boundingbox = [latmin, latmax, lonmin, lonmax] (strings)
     bb = hit.get("boundingbox")
+    if not bb or len(bb) < 4:
+        print(f"ERROR: '{name}' returned no bounding box; try a more precise name.", file=sys.stderr); sys.exit(4)
     print(f"Place: {hit.get('display_name','?')}")
     return (float(bb[0]), float(bb[2]), float(bb[1]), float(bb[3]))
 

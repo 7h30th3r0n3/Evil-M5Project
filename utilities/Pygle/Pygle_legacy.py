@@ -15,7 +15,7 @@ encoding = result['encoding']
 print(f"Detected encoding: {encoding}")
 
 # Load the cleaned data
-df = pd.read_csv('data.csv', skiprows=3, names=colonnes, on_bad_lines='skip', encoding=encoding)
+df = pd.read_csv('data.csv', skiprows=2, names=colonnes, on_bad_lines='skip', encoding=encoding)
 df[text_cols] = df[text_cols].fillna("").astype(str)
 # Convert latitude, longitude, and RSSI to numeric values (handling errors)
 df['CurrentLatitude'] = pd.to_numeric(df['CurrentLatitude'], errors='coerce')

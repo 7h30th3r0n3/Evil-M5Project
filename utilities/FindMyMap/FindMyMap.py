@@ -83,14 +83,14 @@ def decrypt_reports_from_db(hours: int, prefix: str, db_path: str = None, tag_fi
         if hashed_id not in privkeys:
             continue
 
-        priv_int = int.from_bytes(base64.b64decode(privkeys[hashed_id]), "big")
-        data = base64.b64decode(payload_b64)
-
-        # Same "fix" as earlier scripts
-        if len(data) > 88:
-            data = data[:4] + data[5:]
-
         try:
+            priv_int = int.from_bytes(base64.b64decode(privkeys[hashed_id]), "big")
+            data = base64.b64decode(payload_b64)
+
+            # Same "fix" as earlier scripts
+            if len(data) > 88:
+                data = data[:4] + data[5:]
+
             eph_key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP224R1(), data[5:62])
             shared_key = ec.derive_private_key(priv_int, ec.SECP224R1(), default_backend()).exchange(ec.ECDH(), eph_key)
             symmetric_key = sha256(shared_key + b"\x00\x00\x00\x01" + data[5:62])
