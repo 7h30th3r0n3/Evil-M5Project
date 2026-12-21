@@ -43,7 +43,7 @@ uint16_t crc16(const uint8_t* data, size_t length) {
     return crc;
 }
 
-=void onDataRecv(const uint8_t *mac, const uint8_t *incomingData, int len) {
+void onDataRecv(const uint8_t *mac, const uint8_t *incomingData, int len) {
     if (len != sizeof(MeshMessage) + sizeof(uint16_t)) {
         return;
     }
