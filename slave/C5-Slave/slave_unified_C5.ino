@@ -7,6 +7,10 @@
 
   Control via USB Serial and UART1 (GPIO6/7) OR Serial USB.
 
+  BUILD NOTE (PINGEQUA): the distributed slave_unified_C5.bin MUST be compiled with
+  "USB CDC On Boot: Enabled" so native-USB C5 boards expose a serial port (Tools menu,
+  or FQBN option CDCOnBoot=cdc, or PlatformIO: build_flags = -DARDUINO_USB_CDC_ON_BOOT=1).
+  Without it a native-USB C5 has no USB serial after flashing (INFO/ping unreachable).
 
 ---------------------------------------------------------------------*/
 
@@ -27,8 +31,11 @@
 // ─────────────────────────────────────────────
 // 2. HARDWARE DEFINES & LED
 // ─────────────────────────────────────────────
-int RX_PIN = 6;
-int TX_PIN = 7;
+// UART link to the master, on the M5Stamp C5's Grove port = G1 (RX) / G2 (TX). (Was 6/7, which are
+// not the Stamp C5 Grove pins, so a bare Grove-cabled C5 never reached the master.) A Scout Cap does
+// NOT change these -- it only changes which Cardputer GPIO the Grove lands on (master-side c5_rx/c5_tx).
+int RX_PIN = 1;
+int TX_PIN = 2;
   
 #define LED_PIN 27
 
@@ -100,9 +107,10 @@ static String serialLineUsb, serialLineUart;
 static Preferences prefs;
 
 // --- Feature flags ---
-static bool wardEnabled     = false;  // Wardriving (disables deauth+sniff when ON)
+static bool wardEnabled     = true;   // Wardriving ON by default (PINGEQUA): a fresh C5 wardrives out of
+                                      // the box (beginners don't hit 0 APs or auto-deauth unexpectedly).
 static bool scanRunning     = true;
-static bool deauthEnabled   = true;
+static bool deauthEnabled   = false;  // Deauth OFF by default (safe OOB; enable explicitly when needed).
 static bool sniffEnabled    = true;         // Promiscuous capture after deauth
 static bool sniffSendEspNowEnabled = true;   // Send captured frames via ESP-NOW
 static bool manualScanPending = false;
@@ -232,7 +240,10 @@ static void saveState() {
   }
   // Feature flags
   prefs.putBool("wardEn", wardEnabled);
-  prefs.putBool("scanRun", scanRunning);
+  // STOP stays VOLATILE (PINGEQUA): never persist scanRunning=false. Entering the master's "ESP32C5
+  // Serial" menu sends STOP, and persisting that left the C5 silent across power cycles (looked dead,
+  // 0 APs). Always store scanRun=true so a reboot recovers scanning; the live STOP still applies in RAM.
+  prefs.putBool("scanRun", true);
   prefs.putBool("deauthEn", deauthEnabled);
   prefs.putBool("sniffEn", sniffEnabled);
   prefs.putBool("sniffSendEn", sniffSendEspNowEnabled);
@@ -281,10 +292,10 @@ static void loadState() {
     resetActiveChannels();
     return;
   }
-  // Feature flags
-  wardEnabled            = prefs.getBool("wardEn", false);
+  // Feature flags (fresh-NVS defaults: ward ON, deauth OFF -- PINGEQUA, safe out of the box)
+  wardEnabled            = prefs.getBool("wardEn", true);
   scanRunning            = prefs.getBool("scanRun", true);
-  deauthEnabled          = prefs.getBool("deauthEn", true);
+  deauthEnabled          = prefs.getBool("deauthEn", false);
   sniffEnabled           = prefs.getBool("sniffEn", true);
   sniffSendEspNowEnabled = prefs.getBool("sniffSendEn", true);
   ledEnabled             = prefs.getBool("ledEn", true);
@@ -342,10 +353,10 @@ static void resetState() {
     prefs.clear();
     prefs.end();
   }
-  // Reset all RAM to compiled defaults
-  wardEnabled            = false;
+  // Reset all RAM to compiled defaults (ward ON, deauth OFF -- PINGEQUA OOB defaults)
+  wardEnabled            = true;
   scanRunning            = true;
-  deauthEnabled          = true;
+  deauthEnabled          = false;
   sniffEnabled           = true;
   sniffSendEspNowEnabled = true;
   ledEnabled             = true;
@@ -392,20 +403,23 @@ inline void flashLed(uint32_t c, uint16_t t) {
 // ─────────────────────────────────────────────
 // 8. SERIAL ROUTING
 // ─────────────────────────────────────────────
-static void outPrint(const String &v)        { Serial.print(v);   SerialUART.print(v);   }
-static void outPrint(const char *v)          { Serial.print(v);   SerialUART.print(v);   }
-static void outPrint(char v)                 { Serial.print(v);   SerialUART.print(v);   }
-static void outPrint(int v)                  { Serial.print(v);   SerialUART.print(v);   }
-static void outPrint(unsigned int v)         { Serial.print(v);   SerialUART.print(v);   }
-static void outPrint(long v)                 { Serial.print(v);   SerialUART.print(v);   }
-static void outPrint(unsigned long v)        { Serial.print(v);   SerialUART.print(v);   }
-static void outPrintln()                     { Serial.println();  SerialUART.println();  }
-static void outPrintln(const String &v)      { Serial.println(v); SerialUART.println(v); }
-static void outPrintln(const char *v)        { Serial.println(v); SerialUART.println(v); }
-static void outPrintln(int v)                { Serial.println(v); SerialUART.println(v); }
-static void outPrintln(unsigned int v)       { Serial.println(v); SerialUART.println(v); }
-static void outPrintln(long v)               { Serial.println(v); SerialUART.println(v); }
-static void outPrintln(unsigned long v)      { Serial.println(v); SerialUART.println(v); }
+// The UART (master link) is written FIRST, the USB CDC debug Serial second: the master must get the
+// stream regardless of USB state. With USB CDC On Boot, Serial is the USB CDC -- its TX is made
+// non-blocking in setup() (setTxTimeoutMs(0)) so a missing USB host can never stall this relay.
+static void outPrint(const String &v)        { SerialUART.print(v);   Serial.print(v);   }
+static void outPrint(const char *v)          { SerialUART.print(v);   Serial.print(v);   }
+static void outPrint(char v)                 { SerialUART.print(v);   Serial.print(v);   }
+static void outPrint(int v)                  { SerialUART.print(v);   Serial.print(v);   }
+static void outPrint(unsigned int v)         { SerialUART.print(v);   Serial.print(v);   }
+static void outPrint(long v)                 { SerialUART.print(v);   Serial.print(v);   }
+static void outPrint(unsigned long v)        { SerialUART.print(v);   Serial.print(v);   }
+static void outPrintln()                     { SerialUART.println();  Serial.println();  }
+static void outPrintln(const String &v)      { SerialUART.println(v); Serial.println(v); }
+static void outPrintln(const char *v)        { SerialUART.println(v); Serial.println(v); }
+static void outPrintln(int v)                { SerialUART.println(v); Serial.println(v); }
+static void outPrintln(unsigned int v)       { SerialUART.println(v); Serial.println(v); }
+static void outPrintln(long v)               { SerialUART.println(v); Serial.println(v); }
+static void outPrintln(unsigned long v)      { SerialUART.println(v); Serial.println(v); }
 
 static void outPrintf(const char *fmt, ...) {
   char buf[256];
@@ -1739,6 +1753,12 @@ static void readSerialLines() {
 // ─────────────────────────────────────────────
 void setup() {
   Serial.begin(115200);
+#if ARDUINO_USB_CDC_ON_BOOT
+  // USB CDC On Boot: Serial is the native USB CDC. Make its TX non-blocking so that when the C5 runs
+  // standalone (no USB host, e.g. powered by the Scout Cap) a full CDC buffer NEVER stalls outPrint()
+  // and starve the UART relay the master reads (the regression that hid the C5's 5GHz APs).
+  Serial.setTxTimeoutMs(0);
+#endif
   SerialUART.begin(115200, SERIAL_8N1, RX_PIN, TX_PIN);
   led.begin();
   led.setBrightness(63);

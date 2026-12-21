@@ -1,0 +1,43 @@
+--- a/libraries/BLE/src/BLEAdvertisedDevice.cpp
++++ b/libraries/BLE/src/BLEAdvertisedDevice.cpp
+@@ -428,6 +428,16 @@
+  * https://www.bluetooth.com/specifications/assigned-numbers/generic-access-profile
+  */
+ void BLEAdvertisedDevice::parseAdvertisement(uint8_t *payload, size_t total_len) {
++  // V2 fix: parse each advertisement independently. The upstream code never
++  // resets the parsed vectors or m_payload, so a device re-advertising under a
++  // continuous callback scan accumulates service UUIDs / data without bound until
++  // the by-value copy in onResult() OOMs and std::terminate reboots the board.
++  // Resetting here bounds every parsed field to the current packet.
++  m_serviceUUIDs.clear();
++  m_serviceData.clear();
++  m_serviceDataUUIDs.clear();
++  if (m_payload != nullptr) { free(m_payload); m_payload = nullptr; }
++  m_payloadLength = 0;
+   uint8_t length;
+   uint8_t ad_type;
+   uint8_t sizeConsumed = 0;
+@@ -707,6 +717,7 @@
+  * @param [in] serviceUUID The discovered serviceUUID
+  */
+ void BLEAdvertisedDevice::setServiceUUID(BLEUUID serviceUUID) {
++  if (m_serviceUUIDs.size() >= 32) return;  // V2 guard: short-circuit before push_back so a corrupt/huge size never reaches _M_allocate (reboot)
+   m_serviceUUIDs.push_back(serviceUUID);
+   log_d("- addServiceUUID(): serviceUUID: %s", serviceUUID.toString().c_str());
+ }  // setServiceUUID
+@@ -716,6 +727,7 @@
+  * @param [in] data ServiceData value.
+  */
+ void BLEAdvertisedDevice::setServiceData(String serviceData) {
++  if (m_serviceData.size() >= 32) return;  // V2 guard
+   m_serviceData.push_back(serviceData);  // Save the service data that we received.
+ }  //setServiceData
+ 
+@@ -724,6 +736,7 @@
+  * @param [in] data ServiceDataUUID value.
+  */
+ void BLEAdvertisedDevice::setServiceDataUUID(BLEUUID uuid) {
++  if (m_serviceDataUUIDs.size() >= 32) return;  // V2 guard
+   m_serviceDataUUIDs.push_back(uuid);
+   log_d("- addServiceDataUUID(): serviceDataUUID: %s", uuid.toString().c_str());
+ }  // setServiceDataUUID

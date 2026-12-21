@@ -1,0 +1,120 @@
+name: Bug report
+description: Something in the firmware does not work as expected
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Fill in the fields below so it can be reproduced quickly. Issues without a device and a version are hard to act on.
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device
+      description: Which board are you running Evil on?
+      options:
+        - Cardputer
+        - Cardputer ADV
+        - M5Core2
+        - CoreS3 / SE
+        - M5Fire
+        - Tab5
+        - StickC Plus
+        - StickC Plus2
+        - StickS3
+        - AtomS3
+        - AtomS3R
+        - CYD (Cheap Yellow Display)
+        - AWOK Dual Mini v2
+        - AWOK Dual Touch v2
+        - AWOK C5 Mini
+        - AWOK C5 Touch
+        - T-Deck
+        - T-LoRa Pager
+        - ESP32 slave / rig
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Firmware version
+      description: Shown on the boot screen (for example v2.0.0), or the git commit you built from.
+      placeholder: "v2.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Module category
+      description: Which menu category is affected?
+      options:
+        - WiFi
+        - Portal
+        - BLE
+        - NFC / RFID
+        - Sub-GHz
+        - Network
+        - USB / HID
+        - GPS
+        - Infrared
+        - Mesh / Comms
+        - UART / Shell
+        - System
+        - Build / Flash
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: module
+    attributes:
+      label: Exact module or feature
+      description: Name and number if you have it (for example "#91 Chameleon").
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What went wrong, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install it?
+      options:
+        - Evil-Flasher (web flasher)
+        - Prebuilt binary from the repo
+        - Built from source
+        - Other
+  - type: input
+    id: sdcard
+    attributes:
+      label: SD card
+      description: Brand, size and format. The card must be FAT32. A lot of issues come down to the SD card.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Serial logs and screenshots
+      description: Paste serial output (115200 baud) or drag in photos. This block renders as code automatically.
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I am on the latest firmware version
+          required: true
+        - label: I searched existing issues and did not find a duplicate
+          required: true
+        - label: This is authorized and legal use, on my own hardware and networks
+          required: true

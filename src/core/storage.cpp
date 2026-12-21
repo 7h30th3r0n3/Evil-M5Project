@@ -1,0 +1,279 @@
+#include "storage.h"
+#include <SD.h>
+#ifdef EVIL_HAS_LFS          // only SD-less boards (sticks) link LittleFS; keeps SD boards' size
+#include <LittleFS.h>        // unchanged (LittleFS adds ~31KB and the CYD/Cardputer are near full)
+#include "evil_seed.h"       // embedded essential-file seeder (portal page, wordlist) for sticks
+#endif
+#include <SPI.h>
+#include <Preferences.h>
+#include <vector>
+#include "board.h"
+
+namespace evil {
+
+static Storage    s_storage;
+static Preferences s_prefs;
+Storage& storage() { return s_storage; }
+
+// Active /evil filesystem: the SD card when mounted (unchanged on Cardputer/Core2/CYD),
+// else the internal-flash LittleFS (sticks / SD-less boards; only linked when EVIL_HAS_LFS).
+#ifdef EVIL_HAS_LFS
+fs::FS& evilFS() { return s_storage.sdOk() ? static_cast<fs::FS&>(SD) : static_cast<fs::FS&>(LittleFS); }
+#else
+fs::FS& evilFS() { return SD; }   // SD-only boards: byte-identical to the pre-LittleFS behaviour
+#endif
+
+// Low-level "is a card physically there?" probe, used only after SD.begin() has failed
+// so we can tell an empty slot from a card we just cannot read (wrong format / corrupt).
+// SPI SD init: 80 idle clocks with CS high to wake the card, then CMD0 (GO_IDLE_STATE).
+// A present card answers R1 with bit7 clear (0x01 = idle); an empty slot leaves MISO high
+// (0xFF, no response). Runs at 400 kHz on the board's SD pins; leaves CS deasserted.
+static bool sdCardResponds(const Pins& p) {
+  if (p.sd_cs < 0) return false;
+  pinMode(p.sd_cs, OUTPUT);
+  digitalWrite(p.sd_cs, HIGH);
+  SPI.beginTransaction(SPISettings(400000, MSBFIRST, SPI_MODE0));
+  for (int i = 0; i < 10; i++) SPI.transfer(0xFF);   // >=74 clocks, CS high
+  digitalWrite(p.sd_cs, LOW);
+  const uint8_t cmd0[] = {0x40, 0, 0, 0, 0, 0x95};   // CMD0 + valid CRC7
+  for (uint8_t b : cmd0) SPI.transfer(b);
+  uint8_t r1 = 0xFF;
+  for (int i = 0; i < 8; i++) { r1 = SPI.transfer(0xFF); if (!(r1 & 0x80)) break; }
+  digitalWrite(p.sd_cs, HIGH);
+  SPI.transfer(0xFF);                                 // trailing clocks to release the bus
+  SPI.endTransaction();
+  return r1 != 0xFF && !(r1 & 0x80);
+}
+
+bool Storage::begin() {
+  const Pins& p = board().pins;
+  // NOTE (Tab5): this SPI path mounts + READS the microSD, but hardware WRITES do not persist on
+  // this unit (SPI write unreliable) and native SDMMC won't init (send_op_cond 0x107 - no CMD/DAT
+  // pull-ups). Reads work (config/images/wordlists); SD-logging modules open OK but their files
+  // stay empty. Tracked as a separate Tab5 hardware issue.
+  if (p.sd_sck >= 0) SPI.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
+  // A single SD.begin at 40MHz mounts intermittently (sd=0 some boots -> config,
+  // startup image and sound silently skipped). V1 retries 40MHz until it sticks, so it
+  // always runs at full speed. V2 previously fell back to 25/16/4MHz on the FIRST 40MHz
+  // miss and then stayed slow for the whole session (user: "les acces SD sont plus lents
+  // qu'en V1"). Retry 40MHz a few times BEFORE dropping, so a card that is merely marginal
+  // at 40MHz still mounts at full speed; only a card that truly cannot do 40MHz falls back.
+  sd_ = false;
+  uint32_t sdHz = 0;
+  if (p.sd_cs >= 0) {
+    const uint32_t seq[] = {40000000UL, 40000000UL, 40000000UL, 25000000UL, 16000000UL, 4000000UL};
+    const int nseq = sizeof(seq) / sizeof(seq[0]);
+    for (int attempt = 0; attempt < nseq && !sd_; ++attempt) {
+      sd_ = SD.begin((uint8_t)p.sd_cs, SPI, seq[attempt]);
+      if (sd_) { sdHz = seq[attempt]; break; }
+      SD.end();                         // reset the bus before retrying a marginal card
+      SPI.end();
+      delay(120);
+      if (p.sd_sck >= 0) SPI.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
+    }
+    Serial.printf("[SD] %s at %lu MHz\n", sd_ ? "mounted" : "FAILED", (unsigned long)(sdHz / 1000000UL));
+    if (sd_) {
+      sdStatus_ = SdStatus::Mounted;
+    } else {
+      // Mount failed: is the slot empty, or is there a card we just cannot read?
+      SD.end(); SPI.end(); delay(20);
+      if (p.sd_sck >= 0) SPI.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
+      sdStatus_ = sdCardResponds(p) ? SdStatus::Unreadable : SdStatus::Absent;
+      Serial.printf("[SD] not mounted: %s\n",
+                    sdStatus_ == SdStatus::Unreadable ? "card present but UNREADABLE (format FAT32?)"
+                                                      : "no card detected");
+    }
+  }
+  // No SD card (absent, or an SD-less board like the sticks): mount the internal-flash
+  // LittleFS and use it for the whole /evil tree, so config/portals/logs still work. Only on
+  // boards that opted into LittleFS (EVIL_HAS_LFS) -> SD boards stay byte-identical and small.
+#ifdef EVIL_HAS_LFS
+  if (!sd_) {
+    lfs_ = LittleFS.begin(/*formatOnFail=*/true);
+    Serial.printf("[FS] LittleFS %s (SD-less)\n", lfs_ ? "mounted" : "FAILED");
+  }
+#endif
+  // Auto-create the /evil skeleton on whichever filesystem is active (V1 parity: image/sound
+  // folders exist on a fresh medium; config/ so cfg writes have a home on LittleFS too).
+  ensureSkeleton();
+#ifdef EVIL_HAS_LFS
+  // SD-less boards: seed the essential INPUT files the /evil tree needs (default captive-portal
+  // page, small wordlist) into LittleFS on first boot, priority-ordered and space-gated so the
+  // 640 KB StickC-Plus v1.1 still gets the critical ones. Never runs on SD (user manages the card).
+  if (lfs_ && !sd_ && fsReady()) evil::seedEssentials(evilFS());
+#endif
+  s_prefs.begin("evil", /*readOnly=*/false);   // NVS namespace
+  return sd_;
+}
+
+// Create the /evil tree on whatever filesystem is active. Safe to call repeatedly (each
+// mkdir is guarded by exists); run at boot and again after a successful lazy remount so a
+// freshly-inserted blank card gets the skeleton too.
+void Storage::ensureSkeleton() {
+  if (!fsReady()) return;
+  fs::FS& fs = evilFS();
+  if (!fs.exists("/evil"))        fs.mkdir("/evil");
+  if (!fs.exists("/evil/audio"))  fs.mkdir("/evil/audio");
+  if (!fs.exists("/evil/img"))    fs.mkdir("/evil/img");
+  if (!fs.exists("/evil/config")) fs.mkdir("/evil/config");
+}
+
+void Storage::ensureMounted() {
+  if (sd_ || lfs_) return;                 // a filesystem is already up -> nothing to do
+  const Pins& p = board().pins;
+  if (p.sd_cs < 0) return;                 // no SD slot on this board
+  uint32_t now = millis();
+  if (now - lastMountTry_ < 1500) return;  // at most one probe every 1.5 s (keeps the UI smooth)
+  lastMountTry_ = now;
+  // Single attempt, cycling the clock across calls so a card that is marginal at 40 MHz (long
+  // traces, HAT bus, cheap card) still mounts within a few probes. The boot ladder is unchanged.
+  static const uint32_t seq[] = {25000000UL, 16000000UL, 4000000UL, 40000000UL};
+  uint32_t hz = seq[lazyIdx_ & 3]; lazyIdx_++;
+  SD.end();                                // release any half-open state before retrying
+  if (p.sd_sck >= 0) SPI.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
+  if (SD.begin((uint8_t)p.sd_cs, SPI, hz)) {
+    sd_ = true; sdStatus_ = SdStatus::Mounted;
+    Serial.printf("[SD] late-mounted at %lu MHz\n", (unsigned long)(hz / 1000000UL));
+    ensureSkeleton();                      // a just-inserted blank card still gets the /evil tree
+  }
+}
+
+bool Storage::exists(const char* path) { ensureMounted(); return fsReady() && evilFS().exists(path); }
+
+bool Storage::remove(const char* path) { ensureMounted(); return fsReady() && path && evilFS().remove(path); }
+
+bool Storage::rename(const char* from, const char* to) { ensureMounted(); return fsReady() && from && to && evilFS().rename(from, to); }
+
+bool Storage::mkdirs(const char* dirPath) {
+  ensureMounted();
+  if (!fsReady() || !dirPath || dirPath[0] != '/') return false;
+  fs::FS& fs = evilFS();
+  char buf[160];
+  strncpy(buf, dirPath, sizeof(buf) - 1); buf[sizeof(buf) - 1] = 0;
+  for (char* s = buf + 1; *s; ++s) {
+    if (*s == '/') { *s = 0; if (!fs.exists(buf)) fs.mkdir(buf); *s = '/'; }
+  }
+  if (!fs.exists(buf)) fs.mkdir(buf);
+  return fs.exists(buf);
+}
+
+bool Storage::ensureParent(const char* filePath) {
+  if (!filePath) return false;
+  const char* slash = strrchr(filePath, '/');
+  if (!slash || slash == filePath) return true;   // root
+  char dir[160];
+  size_t n = (size_t)(slash - filePath);
+  if (n >= sizeof(dir)) n = sizeof(dir) - 1;
+  memcpy(dir, filePath, n); dir[n] = 0;
+  return mkdirs(dir);
+}
+
+bool Storage::readText(const char* path, String& out, size_t maxBytes) {
+  out = "";
+  ensureMounted();
+  if (!fsReady()) return false;
+  fs::File f = evilFS().open(path, FILE_READ);
+  if (!f) return false;
+  size_t n = 0;
+  while (f.available() && n < maxBytes) { out += (char)f.read(); ++n; }
+  f.close();
+  return true;
+}
+
+bool Storage::writeText(const char* path, const String& data) {
+  ensureMounted();
+  if (!fsReady()) return false;
+  ensureParent(path);
+  fs::File f = evilFS().open(path, FILE_WRITE);
+  if (!f) return false;
+  f.print(data);
+  f.close();
+  return true;
+}
+
+bool Storage::appendLine(const char* path, const String& line) {
+  ensureMounted();
+  if (!fsReady()) return false;
+  ensureParent(path);
+  fs::File f = evilFS().open(path, FILE_APPEND);
+  if (!f) return false;
+  f.println(line);
+  f.close();
+  return true;
+}
+
+size_t Storage::forEachLine(const char* path,
+                            const std::function<bool(const String&)>& cb) {
+  ensureMounted();
+  if (!fsReady()) return 0;
+  fs::File f = evilFS().open(path, FILE_READ);
+  if (!f) return 0;
+  size_t count = 0;
+  while (f.available()) {
+    String line = f.readStringUntil('\n');
+    if (line.endsWith("\r")) line.remove(line.length() - 1);
+    ++count;
+    if (!cb(line)) break;
+  }
+  f.close();
+  return count;
+}
+
+fs::File Storage::open(const char* path, const char* mode, bool makeParent) {
+  ensureMounted();
+  if (!fsReady()) return fs::File();
+  if (makeParent) ensureParent(path);
+  return evilFS().open(path, mode);
+}
+
+// In-RAM config map (source of truth = /evil/config/config.txt). A small linear
+// store: ~40 keys, lookup cost is irrelevant and it avoids std::map overhead.
+static const char* kCfgPath = "/evil/config/config.txt";
+struct CfgKV { String k, v; };
+static std::vector<CfgKV> s_cfg;
+
+static String* cfgFind(const char* key) {
+  for (auto& e : s_cfg) if (e.k == key) return &e.v;
+  return nullptr;
+}
+
+// Rewrite just this key's line in config.txt (preserve other lines + comments).
+static void cfgPersistKey(const char* key, const String& v) {
+  if (!s_storage.fsReady()) return;
+  String file;
+  s_storage.readText(kCfgPath, file);   // empty if absent
+  String out; bool replaced = false;
+  int start = 0, n = (int)file.length();
+  while (start < n) {
+    int nl = file.indexOf('\n', start);
+    if (nl < 0) nl = n;
+    String line = file.substring(start, nl); start = nl + 1;
+    String trimmed = line; trimmed.trim();
+    int eq = trimmed.indexOf('=');
+    if (!replaced && eq > 0 && !trimmed.startsWith("#") && trimmed.substring(0, eq) == key) {
+      out += String(key) + "=" + v + "\n"; replaced = true;
+    } else {
+      out += line + "\n";
+    }
+  }
+  if (!replaced) out += String(key) + "=" + v + "\n";
+  s_storage.ensureParent(kCfgPath);
+  s_storage.writeText(kCfgPath, out);
+}
+
+String Storage::cfgStr(const char* key, const char* def) {
+  String* p = cfgFind(key); return p ? *p : String(def);
+}
+void Storage::cfgLoad(const char* key, const String& v) {   // boot loader: RAM only
+  String* p = cfgFind(key); if (p) *p = v; else s_cfg.push_back({String(key), v});
+}
+void Storage::cfgSetStr(const char* key, const String& v) {
+  cfgLoad(key, v); cfgPersistKey(key, v);                   // RAM + persist to SD
+}
+int    Storage::cfgInt(const char* key, int def) {
+  String* p = cfgFind(key); return p ? (int)p->toInt() : def;
+}
+void   Storage::cfgSetInt(const char* key, int v) { cfgSetStr(key, String(v)); }
+bool   Storage::cfgHas(const char* key) { return cfgFind(key) != nullptr; }
+
+}  // namespace evil

@@ -1,0 +1,17 @@
+{
+  "_comment": "Copy this onto the SD card as /evil/evilpins.conf to override radio pins without reflashing (the whole Evil data tree lives under /evil). JSON format aligned with Bruce's brucePins.conf. Top level is keyed by device MAC (WiFi STA, uppercase AA:BB:...); use \"*\" to match any device. A missing file, block, or key keeps the firmware default, so stock boards are unchanged. Delete the file to go back to defaults.",
+
+  "*": {
+    "_note": "CC1101 Cap (Cardputer-ADV) DEFAULTS shown here. Bruce keys sck/miso/mosi/cs/io0 (io0 = CC1101 GDO0). Evil extension: rfsw = Cap RF switch. io0 must be a pin usable for the bit-bang TX (GPIO 0-48 on the S3).",
+    "CC1101_Pins": { "sck": 40, "miso": 39, "mosi": 14, "cs": 5, "io0": 15, "rfsw": 13 },
+    "_note_lora": "SX1262 LoRa Cap DEFAULTS. Bruce keys cs=NSS, io0=DIO1/IRQ; Evil extensions rst,busy (Bruce's 6-key struct has no RST/BUSY). SPI data pins stay on the shared bus.",
+    "LoRa_Pins": { "cs": 5, "io0": 4, "rst": 3, "busy": 6 }
+  },
+
+  "_example_hydra_rf": {
+    "_note": "Pingequa Hydra RF has a slightly different CC1101 mapping than the official M5 CC1101 Cap. Replace the MAC key below with your device's MAC and fill the exact pins from the Hydra RF pin reference (github.com/pingequalab/cardputer-adv-hydra-rf). Example placeholders only:",
+    "AA:BB:CC:DD:EE:FF": {
+      "CC1101_Pins": { "sck": 40, "miso": 39, "mosi": 14, "cs": 13, "io0": 5, "rfsw": -1 }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Discord community
+    url: https://discord.com/invite/qbwAJch25S
+    about: Questions, help and general discussion. Please do not open an issue for support questions.
+  - name: Documentation wiki
+    url: https://github.com/7h30th3r0n3/Evil-M5Project/wiki
+    about: Build guides, per-device controls and module docs.

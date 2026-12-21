@@ -1,0 +1,23 @@
+# Build output / IDE
+.pio/
+.vscode/
+build/
+*.elf
+*.map
+.claude/worktrees/
+
+# Firmware build artifacts: ignore stray .bin EXCEPT shipped SD-card assets and released binaries
+*.bin
+!SD-Card-File/**/*.bin
+!binaries/*.bin
+
+# Local per-board build + sketch dirs (not part of the release)
+out_*/
+sk_*/
+*.log
+
+# Python / Node tooling caches (utilities/)
+.venv/
+__pycache__/
+*.pyc
+node_modules/

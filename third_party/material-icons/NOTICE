@@ -1,0 +1,12 @@
+Material Icons / Material Design Icons
+Copyright Google LLC
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+these files except in compliance with the License. A copy of the License is in
+this directory (LICENSE) and at http://www.apache.org/licenses/LICENSE-2.0
+
+Source: https://github.com/google/material-design-icons
+
+Used in Evil-M5Project as rasterized 1-bit bitmaps (24x24) generated from
+MaterialIcons-Regular.ttf -> src/core/material_icons.h (category + per-module menu icons).
+Only the glyph outlines are redistributed as bitmaps; the original font is not bundled.
