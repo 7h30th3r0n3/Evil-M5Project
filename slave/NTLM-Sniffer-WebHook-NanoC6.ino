@@ -436,6 +436,7 @@ void extractAndPrintHash(uint8_t* pkt, uint32_t smbLength, uint8_t* ntlm) {
   };
 
   uint32_t base = ntlm - pkt;  // offset of NTLMSSP in packet
+  if ((uint64_t)base + 52 > smbLength) return;  // NTLM AUTH fixed fields (ntlm+20..+51) must fit
 
   // 2. Offsets and lengths in NTLM AUTH message
   uint16_t ntRespLen   = le16(ntlm + 20);
@@ -450,7 +451,7 @@ void extractAndPrintHash(uint8_t* pkt, uint32_t smbLength, uint8_t* ntlm) {
   // 3. Read UTF-16LE → ASCII
   auto readUTF16 = [&](uint32_t offset, uint16_t len) -> String {
     String s = "";
-    if (base + offset + len > smbLength) return s;  // safety
+    if ((uint64_t)base + offset + len > smbLength) return s;  // safety (no 32-bit wrap)
     for (uint16_t i = 0; i < len; i += 2)
       s += (char)pkt[base + offset + i];
     return s;
@@ -468,10 +469,12 @@ void extractAndPrintHash(uint8_t* pkt, uint32_t smbLength, uint8_t* ntlm) {
 
   // 5. Full NTLMv2 response en hex
   String ntRespHex;
-  for (uint16_t i = 0; i < ntRespLen; ++i) {
-    char h[3];
-    sprintf(h, "%02X", pkt[base + ntRespOff + i]);
-    ntRespHex += h;
+  if ((uint64_t)base + ntRespOff + ntRespLen <= smbLength) {   // bound to received buffer
+    for (uint16_t i = 0; i < ntRespLen; ++i) {
+      char h[3];
+      sprintf(h, "%02X", pkt[base + ntRespOff + i]);
+      ntRespHex += h;
+    }
   }
 
   // 6. Split proof & blob
@@ -648,18 +651,24 @@ void handleSMB1(uint8_t* pkt, uint32_t len) {
   // ----------  NEGOTIATE (0x72)  ----------
   if (command == 0x72) {
     /* point de départ = tout de suite après le BCC (2 octets)           */
+    if (len < 35) return;                         // need pkt[33..34]
     uint16_t bcc = pkt[33] | (pkt[34] << 8);      // ByteCount
     const uint8_t* d = pkt + 35;                  // <-- 35, pas 36
     const uint8_t* end = d + bcc;
+    const uint8_t* pktEnd = pkt + len;            // clamp dialect walk to real packet end
+    if (end > pktEnd) end = pktEnd;
 
     bool smb2Asked = false;
     while (d < end && *d == 0x02) {               // 0x02 = "dialect string"
       const char* name = (const char*)(d + 1);
+      size_t maxn = (size_t)(end - (d + 1));      // bound dialect string to buffer
+      size_t nlen = strnlen(name, maxn);
+      if (nlen == maxn) break;                    // no NUL terminator within bounds
       if (strncmp(name, "SMB 2", 5) == 0) {
         smb2Asked = true;
         break;
       }
-      d += 2 + strlen(name);                    // 0x02 + chaîne + '\0'
+      d += 2 + nlen;                    // 0x02 + chaîne + '\0'
     }
 
     if (smb2Asked) {
@@ -673,10 +682,12 @@ void handleSMB1(uint8_t* pkt, uint32_t len) {
   }
   // ----------  SESSION SETUP ANDX (0x73) ----------
   if (command == 0x73) {                  // SMB_COM_SESSION_SETUP_ANDX
+    if (len < 47) return;                          // need pkt[45..46]
     uint16_t andxOffset = *(uint16_t*)(pkt + 45); // début des données NTLM
+    if ((uint32_t)andxOffset + 9 > (uint32_t)len) return;   // NTLMSSP sig + type byte must fit
     uint8_t* ntlm = pkt + andxOffset;
 
-    if (memcmp(ntlm, "NTLMSSP", 7) == 0 && len > andxOffset + 8) {
+    if (memcmp(ntlm, "NTLMSSP", 7) == 0) {
       uint8_t type = ntlm[8];
       if (type == 1) {                    // Type1 → envoyer challenge
         Serial.println("NTLM Type 1 (SMB1) received");
@@ -830,7 +841,7 @@ void responder() {
       uint16_t flags   = (buf[2] << 8) | buf[3];
       uint16_t qdCount = (buf[4] << 8) | buf[5];
       uint16_t anCount = (buf[6] << 8) | buf[7];
-      if ( (flags & 0x8000) || qdCount == 0 || anCount != 0) return;  // pas une question “pure”
+      if ( (flags & 0x8000) || qdCount == 0 || anCount != 0) continue;  // pas une question “pure”
 
       /* 2) Lecture du premier label (on ne gère qu’un seul label simple) ---- */
       uint8_t nameLen = buf[12];
