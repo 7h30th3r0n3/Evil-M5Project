@@ -3998,8 +3998,10 @@ void packetSnifferKarma(void* buf, wifi_promiscuous_pkt_type_t type) {
   }
 
   if (frame_type == 0x40) { // Probe Request Frame
+    if (packet->rx_ctrl.sig_len < 27) return;   // fix OOB: short probe frame (cf PR #122)
     uint8_t ssid_length_Karma = frame[25];
-    if (ssid_length_Karma >= 1 && ssid_length_Karma <= 32) {
+    if (ssid_length_Karma >= 1 && ssid_length_Karma <= 32 &&
+        packet->rx_ctrl.sig_len >= (uint16_t)(26 + ssid_length_Karma)) {
       char ssidKarma[33] = {0};
       memcpy(ssidKarma, &frame[26], ssid_length_Karma);
       ssidKarma[ssid_length_Karma] = '\0';
@@ -4944,8 +4946,10 @@ void autoKarmaPacketSniffer(void* buf, wifi_promiscuous_pkt_type_t type) {
   const uint8_t frame_type = frame[0];
 
   if (frame_type == 0x40) {
+    if (packet->rx_ctrl.sig_len < 27) return;   // fix OOB: short probe frame (cf PR #122)
     uint8_t ssid_length_Karma_Auto = frame[25];
-    if (ssid_length_Karma_Auto >= 1 && ssid_length_Karma_Auto <= 32) {
+    if (ssid_length_Karma_Auto >= 1 && ssid_length_Karma_Auto <= 32 &&
+        packet->rx_ctrl.sig_len >= (uint16_t)(26 + ssid_length_Karma_Auto)) {
       char tempSSID[33];
       memset(tempSSID, 0, sizeof(tempSSID));
       for (int i = 0; i < ssid_length_Karma_Auto; i++) {
