@@ -34,9 +34,14 @@ inline String macStr() {
   return String(b);
 }
 
+inline void reload() {
+  raw() = "";
+  tried() = false;
+}
+
 inline void ensureLoaded() {
   if (tried()) return;
-  tried() = true;                       // one attempt; cache the (empty) result on miss
+  tried() = true;                       // cache miss too; callers invoke reload() explicitly on module enter
   // The whole Evil data tree lives under /evil, so the pin-override file does too:
   // /evil/evilpins.conf, nowhere else. SD-less boards read it from LittleFS.
   File f = SD.open("/evil/evilpins.conf", FILE_READ);
@@ -73,8 +78,9 @@ inline bool findObj(const String& s, int from, const char* name, int& outStart, 
   return false;
 }
 
-// Integer value of "key": <int> within s[from,to). def if absent/malformed.
-inline int findInt(const String& s, int from, int to, const char* key, int def) {
+// Integer value of "key": <int> within s[from,to). Sets found=true if parsed cleanly.
+inline int findIntFound(const String& s, int from, int to, const char* key, int def, bool& found) {
+  found = false;
   String tok = String('"') + key + '"';
   int k = s.indexOf(tok, from);
   if (k < 0 || k >= to) return def;
@@ -87,24 +93,55 @@ inline int findInt(const String& s, int from, int to, const char* key, int def) 
   if (i >= to || !isdigit((unsigned char)s[i])) return def;
   long v = 0;
   while (i < to && isdigit((unsigned char)s[i])) { v = v * 10 + (s[i] - '0'); i++; }
+  found = true;
   return (int)(neg ? -v : v);
+}
+
+inline int findInt(const String& s, int from, int to, const char* key, int def) {
+  bool ok = false;
+  return findIntFound(s, from, to, key, def, ok);
+}
+
+inline bool resolveGroupRange(const String& s, const char* group, int& os, int& oe) {
+  if (s.length() == 0) return false;
+  int ds = 0, de = s.length(), gs, ge;
+  String mac = macStr();
+  if      (findObj(s, 0, mac.c_str(), gs, ge)) { ds = gs; de = ge; }   // MAC block
+  else if (findObj(s, 0, "*",         gs, ge)) { ds = gs; de = ge; }   // wildcard block
+  // else flat: scan the whole file.
+  if (!findObj(s, ds, group, os, oe)) return false;
+  if (os >= de) return false;             // group lives in a different device block
+  return true;
+}
+
+inline bool hasGroup(const char* group) {
+  ensureLoaded();
+  int os = 0, oe = 0;
+  return resolveGroupRange(raw(), group, os, oe);
 }
 
 // pin(group,key,def): device block (this MAC, else "*", else flat root) -> group
 // object -> integer key. Any miss returns def. group e.g. "CC1101_Pins".
 inline int pin(const char* group, const char* key, int def) {
   ensureLoaded();
-  const String& s = raw();
-  if (s.length() == 0) return def;
-  int ds = 0, de = s.length(), gs, ge;
-  String mac = macStr();
-  if      (findObj(s, 0, mac.c_str(), gs, ge)) { ds = gs; de = ge; }   // MAC block
-  else if (findObj(s, 0, "*",         gs, ge)) { ds = gs; de = ge; }   // wildcard block
-  // else flat: scan the whole file.
-  int os, oe;
-  if (!findObj(s, ds, group, os, oe)) return def;
-  if (os >= de) return def;               // group lives in a different device block
-  return findInt(s, os, oe, key, def);
+  int os = 0, oe = 0;
+  if (!resolveGroupRange(raw(), group, os, oe)) return def;
+  return findInt(raw(), os, oe, key, def);
+}
+
+// pinAlias(group,key,alias,def): tries primary key first, then alias (e.g. "io0" / "gdo0").
+inline int pinAlias(const char* group, const char* key, const char* alias, int def) {
+  ensureLoaded();
+  int os = 0, oe = 0;
+  if (!resolveGroupRange(raw(), group, os, oe)) return def;
+  bool found = false;
+  int v = findIntFound(raw(), os, oe, key, def, found);
+  if (found) return v;
+  if (alias && alias[0]) {
+    v = findIntFound(raw(), os, oe, alias, def, found);
+    if (found) return v;
+  }
+  return def;
 }
 
 // Convenience: SX126x LoRa control pins from "LoRa_Pins". Bruce keys cs=NSS,
@@ -123,11 +160,12 @@ inline void loadLora(int& nss, int& irq, int& rst, int& busy) {
 // cardputer-adv-cc1101-nrf24-auto-switch brucePins.conf does). io2/IRQ unused here.
 // Each arg keeps its value if the file/block/key is absent, so stock boards are unchanged.
 inline void loadNrf24(int& sck, int& miso, int& mosi, int& csn, int& ce) {
+  if (!hasGroup("NRF24_Pins")) return;
   sck  = pin("NRF24_Pins", "sck",  sck);
   miso = pin("NRF24_Pins", "miso", miso);
   mosi = pin("NRF24_Pins", "mosi", mosi);
   csn  = pin("NRF24_Pins", "cs",   csn);
-  ce   = pin("NRF24_Pins", "io0",  ce);
+  ce   = pinAlias("NRF24_Pins", "io0", "ce", ce);
 }
 
 }  // namespace evilpins
