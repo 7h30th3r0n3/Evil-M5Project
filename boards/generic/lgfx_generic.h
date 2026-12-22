@@ -160,7 +160,15 @@ class LGFX_Generic : public lgfx::LGFX_Device {
       c.freq_read  = 16000000;
       c.spi_3wire  = (bool)(EVIL_TFT_3WIRE);
       c.use_lock   = true;
+#if defined(CONFIG_IDF_TARGET_ESP32C5)
+      // ESP32-C5 (AWOK Dual C5): LGFX's Bus_SPI DMA path writes the legacy spi_dma_out_link register
+      // (Bus_SPI.inl: `*spi_dma_out_link_reg = 0`), which does not exist on the C5 (it uses GDMA). That
+      // store faults ("Store access fault" in flush() -> writeBytes) on the first panel push -> panic ->
+      // boot loop. Disable DMA here so LGFX uses CPU/FIFO transfers (slower but correct) on the C5.
+      c.dma_channel = 0;
+#else
       c.dma_channel = SPI_DMA_CH_AUTO;
+#endif
       c.pin_sclk = EVIL_TFT_SCLK;
       c.pin_mosi = EVIL_TFT_MOSI;
       c.pin_miso = EVIL_TFT_MISO;
@@ -222,7 +230,21 @@ class LGFX_Generic : public lgfx::LGFX_Device {
       // Panel readback (ILI9341/9342/ST7789 RAMRD via MISO). Enables serial screenshots of
       // DIRECT-mode screens (modules the heap floor refused a canvas to): dumpShot reads the
       // panel directly. freq_read kept low (16 MHz) for reliable readback on shared SPI.
+#if defined(EVIL_PANEL_ST7735S) && !defined(CONFIG_IDF_TARGET_ESP32C5)
+      // AWOK Dual Mini v2 (CLASSIC ESP32) ST7735S green-tab: the GRAM is 132x162 (wider than the 128
+      // panel) and MISO is not wired. Match the V1 awok_lgfx.h that drove this exact panel: set the
+      // memory window and disable readback. Without memory_width/height the 180deg (offset_rotation=2)
+      // rowstart maths is wrong and the image is pushed off-screen / shifted. (V1: mem 132x132,
+      // dummy_read 8/1, readable false.) GATED OUT on the C5: the Mini C5 is a DIFFERENT, working panel
+      // (OFFY=31, readable=true, no memory window) and must not be touched.
+      c.memory_width     = 132;
+      c.memory_height    = 132;
+      c.dummy_read_pixel = 8;
+      c.dummy_read_bits  = 1;
+      c.readable         = false;
+#else
       c.readable = true;
+#endif
       c.bus_shared = true;   // shared with the SD card on the same SPI, like the M5 HAT boards
       _pnl.config(c); }
     if ((int)EVIL_TFT_BL >= 0) {

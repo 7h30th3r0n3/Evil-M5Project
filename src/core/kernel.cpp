@@ -535,6 +535,11 @@ void Kernel::begin() {
     s_menu = new CatMenu(*board().display, s_labels, s_itemcat, s_count);
   else
     s_menu = new Menu(*board().display, "Evil V2", s_labels, s_count);
+#if defined(BOARD_GENERIC)
+  // Let the `shot` command screenshot a direct-mode (unreadable) touch panel by re-rendering the menu
+  // into an off-screen capture canvas. Uses the live global s_menu, so it tracks menu rebuilds.
+  boardSetShotRedraw([]() { if (s_menu) s_menu->draw(); });
+#endif
   board().display->setAutoBuffer(true);   // flicker-free menu (V1-style off-screen canvas)
   board().display->setTransientBuffer(true);   // ...held only while a frame is drawn
   s_menu->draw();

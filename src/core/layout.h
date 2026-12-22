@@ -24,8 +24,11 @@ namespace lay {
 // tall or tiny panel stays sane. 240px (Core2) -> ~1.78; 135px (Cardputer) -> 1.0.
 inline float scale(Display& d) {
   float s = (float)d.height() / 135.0f;
-#if defined(BOARD_TAB5)
-  { float sw = (float)d.width() / 240.0f; if (sw < s) s = sw; }   // portrait: bound by width too
+#if defined(BOARD_TAB5) || defined(EVIL_UI_SCALE_BY_WIDTH)
+  // Portrait panels (Tab5, AWOK 240x320 touch): height/135 over-scales a narrow panel (320px -> 2.37)
+  // so the 240px-wide UI overflows and reads "too big". Bound by width/240 too: a 240-wide panel then
+  // caps at 1.0 (Cardputer-width density) instead of 2.2.
+  { float sw = (float)d.width() / 240.0f; if (sw < s) s = sw; }
 #endif
   // NOTE: do NOT floor below 1.0 for the AWOK Mini (128x128). Module screens draw their text via
   // lay::body/title at this scale; sub-1.0 made them unreadable. Keep module text at >=1.0 and let

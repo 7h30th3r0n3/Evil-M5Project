@@ -148,23 +148,48 @@ namespace evil {
 namespace {
 bool genericKbActive();                   // on-screen keyboard overlay (defined after GenericInput)
 void genericKbDraw(lgfx::LGFXBase* g);
+// Set by the kernel: redraws the CURRENT screen into whatever the display's draw target is. Used by the
+// shot-capture path to re-render a direct-mode screen into an off-screen canvas for a serial screenshot.
+static void (*s_shotRedrawCb)() = nullptr;
 class GenericDisplay : public Display {
   lgfx::LGFX_Sprite canvas_{&glcd};
   lgfx::LGFXBase*   g_ = &glcd;      // draw target: panel (direct) or the canvas (buffered)
   bool buffered_ = false, dirty_ = false, autoBuf_ = false, transient_ = false;
+  int  canvasBpp_ = 0;   // depth of the live sprite (8 or 16); 8bpp needs a raw-buffer shot (readRect misreads it)
+  bool shotCap_ = false; // shot-only capture active: a temp half-res 16bpp canvas rendered off-screen for
+                         // the serial screenshot of a DIRECT-mode panel (never pushed to the panel)
   uint32_t directClears_ = 0;
 
   bool makeCanvas(int bpp) {
+#ifdef EVIL_NO_8BPP_CANVAS
+    // On the AWOK 240x320 touch panels the 8bpp sprite renders all-white (the RGB332 buffer fills
+    // with 0xFF), so a board with enough heap to buffer 8bpp (Touch V2, 182K) shows a white/black
+    // screen. Refuse the 8bpp canvas here: the board then renders DIRECT to the panel, which is
+    // correct (same path the C5 Touch already uses). 16bpp buffering is still allowed when it fits.
+    if (bpp < 16) return false;
+#endif
     canvas_.setColorDepth(bpp);
-    canvas_.setPsram(true);   // large panels (T-Pager 480x222 = 208KB) only fit a full-frame canvas in
-                              // PSRAM; without this it fails to internal RAM -> direct mode -> menu flicker
+    canvas_.setPsram(psramFound());   // large panels (T-Pager 480x222 = 208KB) only fit a full-frame canvas
+                              // in PSRAM. But force it ON only when PSRAM actually inited: on the AWOK Dual
+                              // C5 the C5 PSRAM timing-tune can fail ("MSPI Timing: Failed to allocate dummy
+                              // cacheline"), psramFound()=false -> setPsram(true) made even the 8bpp 240x320
+                              // canvas (76KB, fits SRAM) retry PSRAM and fail -> direct mode -> heavy flicker
+                              // that looks like a boot loop. Gating on psramFound() lets it buffer in SRAM.
+#ifdef EVIL_DISPLAY_DOWNSCALE
+    // 240x320 touch panels: a full-res 16bpp canvas (150KB) does not fit and the 8bpp canvas reads back
+    // corrupted (M5GFX 8bpp bug). Render into a half-res 16bpp sprite (120x160 = 38KB, fits + reads back
+    // correctly like the Mini), pushed x2 (pixel-doubled) to the panel in flush(). Makes the panel
+    // screenshotable over serial. The UI lays out at the reduced logical size (width()/height() below).
+    if (!canvas_.createSprite(glcd.width() / EVIL_DISPLAY_DOWNSCALE, glcd.height() / EVIL_DISPLAY_DOWNSCALE)) return false;
+#else
     if (!canvas_.createSprite(glcd.width(), glcd.height())) return false;
+#endif
     canvas_.setTextFont(1);   // same font as the panel so buffered text metrics match (selection bar)
-    g_ = &canvas_; buffered_ = true; return true;
+    g_ = &canvas_; buffered_ = true; canvasBpp_ = bpp; return true;
   }
  public:
-  int16_t width()  const override { return glcd.width(); }
-  int16_t height() const override { return glcd.height(); }
+  int16_t width()  const override { if (shotCap_) return glcd.width()  / 2; return glcd.width(); }
+  int16_t height() const override { if (shotCap_) return glcd.height() / 2; return glcd.height(); }
 
   void clear(Color c) override {
     if (autoBuf_ && !buffered_) { if (!makeCanvas(16)) makeCanvas(8); }   // lazy: 16bpp then 8bpp
@@ -172,7 +197,7 @@ class GenericDisplay : public Display {
     g_->fillScreen(c); dirty_ = true;
   }
   void fillRect(int x, int y, int w, int h, Color c) override {
-    if (x == 0 && y == 0 && w >= glcd.width() - 8 && h >= glcd.height() - 8) { clear(c); return; }
+    if (x == 0 && y == 0 && w >= width() - 8 && h >= height() - 8) { clear(c); return; }
     g_->fillRect(x, y, w, h, c); dirty_ = true;
   }
   void drawRect(int x, int y, int w, int h, Color c) override { g_->drawRect(x, y, w, h, c); dirty_ = true; }
@@ -217,8 +242,16 @@ class GenericDisplay : public Display {
 
   void flush() override {
     if (!buffered_) { if (genericKbActive()) genericKbDraw(&glcd); dirty_ = false; return; }
+    if (shotCap_) { dirty_ = false; return; }   // shot capture: keep it off-screen, never touch the panel
     if (genericKbActive()) genericKbDraw(&canvas_);   // bake the keyboard into the frame
-    canvas_.pushSprite(0, 0); dirty_ = false;
+#ifdef EVIL_DISPLAY_DOWNSCALE
+    // pixel-double the reduced canvas onto the full panel (nearest-neighbour -> crisp, no blur)
+    canvas_.pushRotateZoom(&glcd, glcd.width() / 2.0f, glcd.height() / 2.0f, 0.0f,
+                           (float)EVIL_DISPLAY_DOWNSCALE, (float)EVIL_DISPLAY_DOWNSCALE);
+#else
+    canvas_.pushSprite(0, 0);
+#endif
+    dirty_ = false;
     if (transient_) endBuffer();
   }
   void present() override { if ((buffered_ && dirty_) || genericKbActive()) flush(); }
@@ -233,10 +266,11 @@ class GenericDisplay : public Display {
   }
   bool isBuffered() const override { return buffered_; }
   void setTransientBuffer(bool on) override {
-#if defined(EVIL_SMALL_UI)
-    // AWOK Mini: the ST7735 panel is write-only (no MISO readback), so the serial `shot` command can
-    // only dump the off-screen canvas. Keep it persistent (never transient) so a screenshot is always
-    // available for the automated visual audit. The 128x128x2 canvas lives in the C5's PSRAM.
+#if defined(EVIL_SMALL_UI) || defined(EVIL_DISPLAY_DOWNSCALE)
+    // AWOK Mini (SMALL_UI) and the 240x320 touch panels (DOWNSCALE): the panel can't be read back over
+    // serial, so the `shot` command can only dump the off-screen canvas. Keep it persistent (never
+    // transient) so a screenshot is always available. The reduced canvas (Mini 128x128x2=32K, touch
+    // 120x160x2=38K) is small enough to stay resident without starving WiFi (same as the Mini).
     (void)on; transient_ = false; if (autoBuf_ && !buffered_) { if (!makeCanvas(16)) makeCanvas(8); }
 #else
     transient_ = on; if (on && !dirty_) endBuffer();
@@ -251,19 +285,60 @@ class GenericDisplay : public Display {
   // configured write-only (readable=false), so we read back from the buffered canvas sprite
   // instead of the panel -> works for every buffered screen (the menu and most modules). The
   // on-screen keyboard is baked in first so a shot taken while it is up shows it.
+  // Allocate a half-res 16bpp off-screen canvas, render the current screen into it (via the kernel
+  // callback), so a DIRECT-mode 240x320 touch panel (unreadable over serial) can still be screenshotted.
+  // The canvas is NEVER pushed to the panel (flush() is suppressed under shotCap_), so the live display
+  // is untouched. 120x160x2 = 38KB, fits even the C5 Touch's heap.
+  bool beginShotCapture() {
+    if (buffered_ || !s_shotRedrawCb) return false;
+    canvas_.setColorDepth(16);
+    canvas_.setPsram(psramFound());
+    if (!canvas_.createSprite(glcd.width() / 2, glcd.height() / 2)) return false;
+    canvas_.setTextFont(1);
+    g_ = &canvas_; buffered_ = true; canvasBpp_ = 16; shotCap_ = true;
+    canvas_.fillScreen(0);
+    return true;
+  }
+  void endShotCapture() {
+    canvas_.deleteSprite(); g_ = &glcd; buffered_ = false; shotCap_ = false; dirty_ = false;
+  }
   void dumpShot() {
+    // Direct-mode panel (no canvas) + a redraw callback: capture-render off-screen, dump that, discard.
+    if (!buffered_ && s_shotRedrawCb && beginShotCapture()) {
+      s_shotRedrawCb();     // kernel redraws the current screen into the capture canvas
+      dumpCanvas();
+      endShotCapture();
+      return;
+    }
+    dumpCanvas();
+  }
+  void dumpCanvas() {
     // Buffered module -> read the canvas (always reliable). Direct-mode module (the heap floor
     // refused a canvas) -> read the PANEL via RAMRD (needs readable=true in lgfx_generic.h).
     bool fromCanvas = buffered_;
     if (fromCanvas && genericKbActive()) genericKbDraw(&canvas_);
-    int w = glcd.width(), h = glcd.height();
+    // Buffered: dump at the CANVAS size (= width()/height(), reduced under EVIL_DISPLAY_DOWNSCALE).
+    // Direct: the panel size. (readRect on the canvas must use the sprite's real dimensions.)
+    int w = fromCanvas ? width() : glcd.width();
+    int h = fromCanvas ? height() : glcd.height();
     static const char HEXD[] = "0123456789abcdef";
     uint16_t* line = (uint16_t*)malloc((size_t)w * 2);
     char*     out  = (char*)malloc((size_t)w * 4 + 2);
     if (!line || !out) { if (line) free(line); if (out) free(out); Serial.println(F("SHOT_ERR nomem")); return; }
+    // 8bpp sprite: canvas_.readRect() misreads it (returns all-white), so convert the raw RGB332
+    // buffer ourselves. 16bpp sprite and direct-mode panel keep the readRect path.
+    const uint8_t* raw8 = (fromCanvas && canvasBpp_ == 8) ? (const uint8_t*)canvas_.getBuffer() : nullptr;
     Serial.printf("SHOT_BEGIN %d %d\n", w, h);
     for (int y = 0; y < h; ++y) {
-      if (fromCanvas) canvas_.readRect(0, y, w, 1, line);   // sprite RAM readback (RGB565)
+      if (raw8) {                                            // RGB332 -> RGB565
+        const uint8_t* rr = raw8 + (size_t)y * w;
+        for (int x = 0; x < w; ++x) {
+          uint8_t b = rr[x];
+          uint16_t r = (b >> 5) & 0x7, g = (b >> 2) & 0x7, bl = b & 0x3;
+          line[x] = (uint16_t)(((r * 31 / 7) << 11) | ((g * 63 / 7) << 5) | (bl * 31 / 3));
+        }
+      }
+      else if (fromCanvas) canvas_.readRect(0, y, w, 1, line);   // sprite RAM readback (RGB565)
       else            glcd.readRect(0, y, w, 1, line);      // panel RAMRD (direct-mode screens)
       int p = 0;
       for (int x = 0; x < w; ++x) {
@@ -510,6 +585,25 @@ class GenericInput : public Input {
 #if EVIL_TOUCH_CS >= 0
     int rx, ry;
     bool t = xptTouched(rx, ry);
+#ifdef EVIL_TOUCH_STREAM
+    // Calibration test build: stream RAW (pre-transform) coords continuously while pressed, so a slow
+    // edge-drag reveals the panel's axis orientation unambiguously. Remove the flag for release.
+    if (t) Serial.printf("[TRAW] x=%d y=%d\n", rx, ry);
+#endif
+    // Resistive panel orientation fix: the XPT2046 axes on the AWOK ILI9341 touch boards do not line up
+    // with the display (ROT=2). Reorient raw coords BEFORE any zone/keyboard logic so everything
+    // downstream (nav zones, corner-kb, sx/sy) is correct. Values stay in the 0..4095 raw space.
+    if (t) {
+#if defined(EVIL_TOUCH_SWAP)
+      { int _tmp = rx; rx = ry; ry = _tmp; }
+#endif
+#if defined(EVIL_TOUCH_INVX)
+      rx = 4095 - rx;
+#endif
+#if defined(EVIL_TOUCH_INVY)
+      ry = 4095 - ry;
+#endif
+    }
     if (kbActive_) {                         // keyboard owns the touch while it is up
       if (t && !touchLast_) kbTap(rx, ry);
       touchLast_ = t;
@@ -808,6 +902,7 @@ void boardLedOff() {}
 void boardLedBlink(uint8_t, uint8_t, uint8_t, uint16_t) {}
 void boardLedPoll() {}
 void boardScreenshotDump() { s_display.dumpShot(); }  // read back the buffered canvas (panel is write-only)
+void boardSetShotRedraw(void (*fn)()) { s_shotRedrawCb = fn; }  // kernel registers the current-screen redraw
 bool boardReadRect(int x, int y, int w, int h, uint16_t* buf) {
   if (!buf) return false;
   // Canvas when buffered; else panel RAMRD (readable=true in lgfx_generic.h).

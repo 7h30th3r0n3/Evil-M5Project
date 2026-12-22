@@ -230,8 +230,8 @@ class CatMenu : public IMenu {
 
  private:
   float scale() const { float s = (float)d_.height() / 135.0f;
-#if defined(BOARD_TAB5) || defined(EVIL_SMALL_UI)
-    { float sw = (float)d_.width() / 240.0f; if (sw < s) s = sw; }   // bound by width too (Tab5 portrait; tiny panels)
+#if defined(BOARD_TAB5) || defined(EVIL_SMALL_UI) || defined(EVIL_UI_SCALE_BY_WIDTH)
+    { float sw = (float)d_.width() / 240.0f; if (sw < s) s = sw; }   // bound by width too (Tab5 portrait; AWOK 240x320 touch; tiny panels)
 #endif
 #if defined(EVIL_SMALL_UI)
     if (s < 0.6f) s = 0.6f;   // AWOK Mini 128x128: allow sub-1.0 (match lay::scale())
@@ -324,7 +324,11 @@ class CatMenu : public IMenu {
   bool    search_ = false;
   char    query_[40] = {0}; int qlen_ = 0;
   int     filt_[256]; int fcount_ = 0, fsel_ = 0;
+#ifdef EVIL_CATMENU_ZOOM
+  int     zoom_ = EVIL_CATMENU_ZOOM;   // per-board default (e.g. 4 = the -1 / 0.80x step on dense C5 panels)
+#else
   int     zoom_ = 0;
+#endif
   // marquee state for the selected overflowing label
   bool    selOverflow_ = false;
   int     selTx_ = 0, selTextY_ = 0, selAvailW_ = 0, selCardH_ = 0, selY_ = 0, selFullW_ = 0;

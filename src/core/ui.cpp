@@ -199,7 +199,11 @@ Menu::Menu(Display& d, const char* title, const char* const* items, int count)
   // like the Core2 (240px) starts at zoom 1 (2.0 / 18), which reads well and does not
   // overlap. z/Z still cycles from there. Width-based would also work; height is the
   // scarce axis for a vertical list.
+#ifdef EVIL_UI_ZOOM_DEFAULT
+  zoom_ = EVIL_UI_ZOOM_DEFAULT;        // per-board override (AWOK C5 Touch: 0 = one notch down, the 240x320 default 1 reads too big)
+#else
   zoom_ = (d.height() >= 200) ? 1 : 0;
+#endif
 }
 
 bool Menu::searching() const { return search_; }

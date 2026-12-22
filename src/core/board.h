@@ -71,6 +71,10 @@ void   boardLedPoll();                                           // clear a due 
 // check pixel fidelity without a camera). No-op if the panel cannot be read back.
 void   boardScreenshotDump();
 
+// Register a callback that redraws the CURRENT screen into the display's active draw target. Lets the
+// generic board screenshot a DIRECT-mode (unreadable) panel by re-rendering off-screen. Generic board only.
+void   boardSetShotRedraw(void (*fn)());
+
 // Read a rectangle of the live framebuffer as RGB565 into buf (w*h uint16_t). Used by
 // the captive portal /nav-screen remote screen. Returns false if the panel cannot be
 // read back. Screen geometry is boardWidth()/boardHeight().
