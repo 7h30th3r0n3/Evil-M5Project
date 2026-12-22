@@ -2266,9 +2266,11 @@ static bool caly_attrib(const uint8_t pupi[4], uint8_t fsci) {
   return true;
 }
 
-// SELECT by AID. Returns true on SW=9000; copies FCI (minus SW) to out/olen.
-static bool caly_select(const uint8_t* aid, int alen, uint8_t* out = nullptr, int* olen = nullptr) {
+// SELECT by AID. Returns true on SW=9000; copies FCI (minus SW) to out/olen,
+// clamped to omax so a hostile card's oversized response cannot overrun out.
+static bool caly_select(const uint8_t* aid, int alen, uint8_t* out = nullptr, int* olen = nullptr, int omax = 0) {
   uint8_t apdu[32]; int n = 0;
+  if (alen < 0 || alen > (int)sizeof(apdu) - 6) { if (olen) *olen = 0; return false; }
   apdu[n++] = 0x00; apdu[n++] = 0xA4; apdu[n++] = 0x04; apdu[n++] = 0x00;
   apdu[n++] = (uint8_t)alen;
   memcpy(apdu + n, aid, alen); n += alen;
@@ -2277,7 +2279,7 @@ static bool caly_select(const uint8_t* aid, int alen, uint8_t* out = nullptr, in
   uint8_t* rx = nfc_transceive_apdu(apdu, n, &rl, 600);
   if (!rx || rl < 2) { if (olen) *olen = 0; return false; }
   uint16_t sw = ((uint16_t)rx[rl - 2] << 8) | rx[rl - 1];
-  if (out && olen) { int p = rl - 2; memcpy(out, rx, p); *olen = p; }
+  if (out && olen) { int p = rl - 2; if (p > omax) p = omax; memcpy(out, rx, p); *olen = p; }
   return sw == 0x9000;
 }
 
@@ -2462,7 +2464,7 @@ static bool caly_dump(CalypsoCard& c) {
     if (!c.app_present) delay(5);
   }
   if (c.app_present) {
-    { uint8_t fci[64]; int fl = 0; caly_select(AID_1TIC, sizeof(AID_1TIC), fci, &fl);
+    { uint8_t fci[64]; int fl = 0; caly_select(AID_1TIC, sizeof(AID_1TIC), fci, &fl, sizeof(fci));
       if (caly_fci_startup(fci, fl, c.startup)) c.startup_ok = true; }
     int n = caly_read(CALY_SFI_ICC, 1, buf, sizeof(buf));
     if (n >= 22) {
@@ -2690,7 +2692,7 @@ inline void dbg_dump_all() {
   uint8_t fci[260]; int fl;
   for (int ai = 0; ai < 2; ai++) {
     Serial.printf("=== SELECT %s ===\n", apps[ai].name);
-    if (!caly_select(apps[ai].aid, apps[ai].alen, fci, &fl)) { Serial.println("  not present"); continue; }
+    if (!caly_select(apps[ai].aid, apps[ai].alen, fci, &fl, sizeof(fci))) { Serial.println("  not present"); continue; }
     dbg_hex("FCI", fci, fl);
     for (int sfi = 1; sfi <= 30; sfi++) {
       caly_select(apps[ai].aid, apps[ai].alen);
@@ -2746,7 +2748,7 @@ inline bool caly_decode_card(CalypsoCard& c) {
   if (!(r && rl >= 1)) return false;
   nfc_i_block_num = 0; delay(1);
   { uint8_t fci[64]; int fl = 0;
-    if (!caly_select(AID_1TIC, sizeof(AID_1TIC), fci, &fl)) return false;
+    if (!caly_select(AID_1TIC, sizeof(AID_1TIC), fci, &fl, sizeof(fci))) return false;
     if (caly_fci_startup(fci, fl, c.startup)) c.startup_ok = true; }
   c.app_present = true;
   uint8_t buf[260]; int n;
