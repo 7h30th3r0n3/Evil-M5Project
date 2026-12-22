@@ -60,7 +60,11 @@ inline bool readTLV(const uint8_t* buf, int len, int& pos, uint8_t& tag, int& va
     valLen = 0;
     while (nb--) valLen = (valLen << 8) | buf[pos++];
   }
-  if (pos + valLen > len) return false;
+  // valLen is a signed int; a 4-byte length with the high bit set (e.g.
+  // 0x80000000) makes it negative, and "pos + valLen" can also overflow for a
+  // large positive length. Both defeat the old "pos + valLen > len" guard and
+  // let the caller read past buf. Compare without overflow, rejecting negatives.
+  if (valLen < 0 || valLen > len - pos) return false;
   val = &buf[pos];
   pos += valLen;
   return true;
