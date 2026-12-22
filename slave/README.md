@@ -94,6 +94,10 @@ See the [CSI Radar wiki page](CSI-Radar) for setup and placement details.
 - **ESP32-C5** (dual-band)
 - **M5Stack NanoC6**
 
+### Ready-to-Use ESP32-C5 Options
+- **PingEqua Scout Lite** (standalone USB-C ESP32-C5 2.4/5 GHz + L86 GPS with external SMA antenna): [PingEqua](https://www.pingequa.com/products/scout-lite?dt_id=3857457&utm_source=affiliate&ref=7h30th3r0n3) (code `EVIL5` for 5% off)
+- **PingEqua Scout Cap** (Cardputer ADV plug-in ESP32-C5 2.4/5 GHz + GNSS, also usable via USB-C as a wireless slave): [PingEqua](https://collabs.shop/ofcl4f)
+
 External antennas improve performance significantly.
 
 ## Disclaimer
