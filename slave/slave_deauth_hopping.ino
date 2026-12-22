@@ -165,7 +165,8 @@ void loop() {
 
         String AP = WiFi.SSID(i);
         AP.toCharArray(Buf, 50);
-        strcpy(myData.ssid, Buf);
+        strncpy(myData.ssid, Buf, sizeof(myData.ssid) - 1);   // ssid[] is 32; a 32-char SSID overflowed strcpy
+        myData.ssid[sizeof(myData.ssid) - 1] = '\0';
 
         // Informations supplémentaires sur l'AP
         String securityType = security_int_to_string(WiFi.encryptionType(i));
