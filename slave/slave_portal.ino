@@ -211,7 +211,15 @@ void handleSdCardBrowse() {
 }
 
 void handleFileDownload() {
+  if (server.arg("pass") != accessWebPassword) {     // was unauthenticated: leaked credentials.txt etc.
+    server.send(403, "text/html", "<html><body><p>Access denied.</p></body></html>");
+    return;
+  }
   String fileName = server.arg("filename");
+  if (fileName.indexOf("..") != -1) {                // reject path traversal
+    server.send(400, "text/html", "<html><body><p>Bad request.</p></body></html>");
+    return;
+  }
   if (!fileName.startsWith("/")) {
     fileName = "/" + fileName;
   }
@@ -412,6 +420,7 @@ void handleSaveFileUpload() {
 String portalFiles[50]; 
 
 void changePortal(int i) {
+  if (i < 0 || i >= 50) return;   // portalFiles[50]: reject out-of-range request index
   if (portalFiles[i].length()) {
     // on remet un / si absent
     selectedPortalFile = portalFiles[i].startsWith("/") ?
@@ -577,7 +586,7 @@ void createCaptivePortal() {
     int   index          = 0;
   
     while (File file = root.openNextFile()) {
-      if (!file.isDirectory() && String(file.name()).endsWith(".html")) {  
+      if (index < 50 && !file.isDirectory() && String(file.name()).endsWith(".html")) {
         portalFiles[index] = String(file.name()).startsWith("/") ? String(file.name()) : "/" + String(file.name());
         portalOptions += "<option value='" + String(index) + "'>" + file.name() + "</option>";
         index++;
@@ -733,10 +742,11 @@ void createCaptivePortal() {
 
     // Send the file content in chunks
     const size_t editFileBufferSize = 512;
-    uint8_t editFileBuffer[editFileBufferSize];
+    uint8_t editFileBuffer[editFileBufferSize + 1];
     while (editFile.available()) {
       size_t bytesRead = editFile.read(editFileBuffer, editFileBufferSize);
-      server.sendContent(String((char*)editFileBuffer).substring(0, bytesRead));
+      editFileBuffer[bytesRead] = '\0';   // NUL-terminate; String((char*)buf) otherwise over-reads
+      server.sendContent(String((char*)editFileBuffer));
     }
     editFile.close();
 
