@@ -11,11 +11,12 @@ compteur_ligne_1 = 0
 compteur_ligne_2 = 0
 
 
-with open(chemin_fichier_final, 'w') as fichier_final:
+with open(chemin_fichier_final, 'w', encoding='utf-8') as fichier_final:
     for fichier in os.listdir(chemin_dossier):
-        if fichier.endswith('.csv'):
+        # Skip the output file itself, otherwise it is re-read as an input.
+        if fichier.endswith('.csv') and fichier != os.path.basename(chemin_fichier_final):
             chemin_complet = os.path.join(chemin_dossier, fichier)
-            with open(chemin_complet, 'r') as fichier_source:
+            with open(chemin_complet, 'r', encoding='utf-8', errors='replace') as fichier_source:
                 for ligne in fichier_source:
                     if ligne == ligne_specifique_1 and compteur_ligne_1 == 0:
                         compteur_ligne_1 += 1
