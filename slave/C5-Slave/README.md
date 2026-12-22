@@ -13,6 +13,11 @@ This repository part bundles ready-to-flash firmware for **ESP32-C5** boards whi
 Deploying multiple ESP32-C5 nodes improves coverage and reliability: a “static” slave locked to one channel prevents packet loss caused by hopping.  
 Boards with external antennas yield far better results than stock M5Stack devices. 
 
+### Ready-to-Use ESP32-C5 Hardware
+- **PingEqua Scout Lite** (standalone USB-C ESP32-C5 2.4/5 GHz + L86 GPS node with high-gain external SMA antenna): [PingEqua](https://www.pingequa.com/products/scout-lite?dt_id=3857457&utm_source=affiliate&ref=7h30th3r0n3)
+- **PingEqua Scout Cap** (Cardputer ADV plug-in ESP32-C5 2.4/5 GHz + built-in GNSS, UART1 `GPIO6/7` wired for `slave_unified_C5`): [PingEqua](https://collabs.shop/ofcl4f)
+- *Community discount code `EVIL5` gives 5% off on PingEqua.*
+
 ---
 
 ### `Evil-Twin-C5.ino`

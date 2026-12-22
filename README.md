@@ -250,6 +250,8 @@ Flash any spare ESP32 as a **wardriving slave**: it sniffs SSIDs (and EAPOL) on 
 
 **Tested slaves:** [AtomS3](https://s.click.aliexpress.com/e/_DnDXSKJ), [AtomS3 Lite](https://s.click.aliexpress.com/e/_Dm0e95D), [ESP32-C3](https://s.click.aliexpress.com/e/_DD1yibp) (pick a set with an antenna), [WEMOS D1 Mini](https://s.click.aliexpress.com/e/_DEWPrnz), [ESP32-C5](https://fr.aliexpress.com/item/1005009128201189.html). Needs Evil v2.0.0 on the master. Full build and wiring guide: [wiki](https://github.com/7h30th3r0n3/Evil-M5Project/wiki).
 
+**Ready-to-use ESP32-C5 options:** [PingEqua Scout Lite](https://www.pingequa.com/products/scout-lite?dt_id=3857457&utm_source=affiliate&ref=7h30th3r0n3) (standalone USB-C ESP32-C5 + L86 GPS + external SMA antenna) and [PingEqua Scout Cap](https://collabs.shop/ofcl4f) (Cardputer ADV plug-in C5 + GNSS, also usable over USB-C).
+
 Below: a rig of 8 ESP32-C3 wired in parallel, 6 scanning channels 1, 3, 6, 9, 11, 13 statically and 2 hopping across 2, 4, 5, 7 and 8, 10, 12, 14.
 <div align="center">
 <img src="./Github-Img/slavemonster1.jpg" width="48%" alt="8-ESP32 wardriving rig, front" /> <img src="./Github-Img/slavemonster2.jpg" width="48%" alt="8-ESP32 wardriving rig, wiring" />
