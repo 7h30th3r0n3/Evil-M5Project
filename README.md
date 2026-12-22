@@ -187,12 +187,17 @@
   <tr>
     <td><strong>PingEqua Hydra RF</strong> <sub>(Cardputer ADV)</sub></td>
     <td>CC1101 + nRF24 (Sub-GHz + nRF24 toolkits)</td>
-    <td><a href="https://collabs.shop/yu8kfp">433 MHz</a> / <a href="https://collabs.shop/7fxkdd">868 MHz</a></td>
+    <td><a href="https://collabs.shop/yu8kfp">433 MHz</a> / <a href="https://collabs.shop/7fxkdd">868 MHz</a> / <a href="https://www.pingequa.com/products/cardputer-adv-hydra-rf-924?dt_id=3857457&amp;utm_source=affiliate&amp;ref=7h30th3r0n3">915 MHz</a></td>
   </tr>
   <tr>
-    <td><strong>PingEqua RF module</strong> <sub>(StickS3)</sub></td>
-    <td>CC1101 433 MHz Sub-GHz</td>
-    <td><a href="https://collabs.shop/zaxglg">RF Pack S3</a> / <a href="https://collabs.shop/4sfrow">RF 424</a></td>
+    <td><strong>PingEqua RF Pack</strong> <sub>(StickS3)</sub></td>
+    <td>CC1101 + nRF24 + built-in MicroSD slot</td>
+    <td><a href="https://www.pingequa.com/products/m5stack-sticks3-rf-pack-424?dt_id=3857457&amp;utm_source=affiliate&amp;ref=7h30th3r0n3">433 MHz (RF Pack 424)</a> / <a href="https://www.pingequa.com/products/s3-rf924?dt_id=3857457&amp;utm_source=affiliate&amp;ref=7h30th3r0n3">915 MHz (RF Pack 924)</a></td>
+  </tr>
+  <tr>
+    <td><strong>PingEqua Stick RF 424</strong> <sub>(StickC Plus / Plus2)</sub></td>
+    <td>CC1101 433 MHz + nRF24 (Sub-GHz + nRF24 toolkits)</td>
+    <td><a href="https://collabs.shop/4sfrow">433 MHz (Stick RF 424)</a></td>
   </tr>
   <tr>
     <td><strong>M5 GPS Module</strong></td>
