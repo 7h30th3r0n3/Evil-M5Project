@@ -421,6 +421,9 @@ void boardBegin() {
   M5Cardputer.begin(cfg, true);   // 2nd arg = landscape, exactly like V1 setup()
   M5.Display.setTextFont(1);       // V1 sets no explicit rotation after this
   Serial.begin(115200);
+#if defined(ARDUINO_USB_MODE) && ARDUINO_USB_MODE && defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
+  Serial.setTxTimeoutMs(1);
+#endif
 
   s_board.id      = "cardputer";
   s_board.caps    = CAP_WIFI | CAP_BLE | CAP_SD | CAP_KEYBOARD |

@@ -1150,6 +1150,9 @@ void boardBegin() {
   Serial.setRxBufferSize(16384);   // large RX ring so the ACK-paced C6 OTA stream (c6flashstream) never drops bytes
 #endif
   Serial.begin(115200);
+#if defined(ARDUINO_USB_MODE) && ARDUINO_USB_MODE && defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
+  Serial.setTxTimeoutMs(1);
+#endif
 
   s_board.id      = "core2";
   // Core2 (per DEVICE-MATRIX): WiFi+BLE, SD, IMU (MPU6886), capacitive touch,

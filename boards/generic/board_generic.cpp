@@ -683,6 +683,9 @@ void boardBegin() {
   // the panel probe + before any peripheral init. (The ST7796 RST is power-on only, EVIL_TFT_RST=-1,
   // so the display itself does not depend on the expander -- but the keyboard and radios do.)
   Serial.begin(115200);
+#if defined(ARDUINO_USB_MODE) && ARDUINO_USB_MODE && defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
+  Serial.setTxTimeoutMs(1);
+#endif
   Wire.begin(EVIL_KBD_SDA, EVIL_KBD_SCL); Wire.setClock(100000);
   bool xl_ok = evil::tpagerExpanderBegin(Wire, 0x20);
   Serial.printf("[TPAGER] expander XL9555(0x20) begin -> %s (SDA=%d SCL=%d)\n", xl_ok ? "OK" : "FAIL/no-ACK", EVIL_KBD_SDA, EVIL_KBD_SCL);
@@ -714,6 +717,9 @@ void boardBegin() {
   glcd.setBrightness(storage().cfgInt("brightness", 89) * 255 / 100);
   glcd.fillScreen(color::Black);
   Serial.begin(115200);
+#if defined(ARDUINO_USB_MODE) && ARDUINO_USB_MODE && defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
+  Serial.setTxTimeoutMs(1);
+#endif
 
   s_board.id      = "generic";
   s_board.caps    = CAP_WIFI | CAP_BLE | (EVIL_SD_CS >= 0 ? CAP_SD : 0)
