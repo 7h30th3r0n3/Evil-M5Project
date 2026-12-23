@@ -666,6 +666,87 @@ static bool cc_config_popup(Display& d, int& freq_idx, int& preset_idx) {
   return changed;
 }
 
+// Generic persisted default band preference stored via storage().cfgInt("subghz_band", 0)
+enum : int {
+  CC_BAND_UNSET = 0,
+  CC_BAND_ALL   = 1,
+  CC_BAND_433   = 433,
+  CC_BAND_868   = 868,
+  CC_BAND_915   = 915,
+};
+static int cc_band_pref = CC_BAND_UNSET;
+
+static constexpr int cc_band_to_freq_idx(int bandPref) {
+  return (bandPref == CC_BAND_868) ? 14 : (bandPref == CC_BAND_915) ? 16 : 10;
+}
+static constexpr int cc_band_to_spectrum_idx(int bandPref) {
+  return (bandPref == CC_BAND_868) ? 2 : (bandPref == CC_BAND_915) ? 3 : 1;
+}
+static constexpr int cc_band_to_waterfall_idx(int bandPref) {
+  return (bandPref == CC_BAND_868) ? 3 : (bandPref == CC_BAND_915) ? 4 : 1;
+}
+// Quick cycle across the 4 major ISM frequencies in cc_frequencies[]:
+//   315.00 (4) <-> 433.92 (10) <-> 868.35 (14) <-> 915.00 (16)
+static constexpr int cc_cycle_quick_freq_idx(int currentIdx, int dir) {
+  constexpr int kQuick[4] = {4, 10, 14, 16};
+  const int step = (dir < 0) ? 3 : 1;
+  for (int i = 0; i < 4; ++i) {
+    if (kQuick[i] == currentIdx) return kQuick[(i + step) % 4];
+  }
+  if (dir < 0) {
+    for (int i = 3; i >= 0; --i) {
+      if (kQuick[i] < currentIdx) return kQuick[i];
+    }
+    return kQuick[3];
+  }
+  for (int i = 0; i < 4; ++i) {
+    if (kQuick[i] > currentIdx) return kQuick[i];
+  }
+  return kQuick[0];
+}
+
+// On-demand default Sub-GHz band selector (persisted in config "subghz_band").
+// Returns true only when the user confirms with SELECT; BACK keeps existing state untouched.
+static bool cc_band_picker_popup(Display& d, int currentBand, int& outBand) {
+  static const char* kLabels[4] = {
+    "433 MHz",
+    "868 MHz",
+    "915 MHz",
+    "All Bands (433 def)"
+  };
+  static const int kVals[4] = {
+    CC_BAND_433, CC_BAND_868, CC_BAND_915, CC_BAND_ALL
+  };
+  int sel = 0;
+  for (int i = 0; i < 4; ++i) if (kVals[i] == currentBand) sel = i;
+  const int W = d.width(), H = d.height();
+  bool redraw = true;
+  while (true) {
+    evilWdtFeed();
+    SgKey k = sg_key();
+    if (k.nav == Nav::UP)   { sel = (sel + 3) % 4; redraw = true; }
+    if (k.nav == Nav::DOWN) { sel = (sel + 1) % 4; redraw = true; }
+    if (k.nav == Nav::SELECT) { outBand = kVals[sel]; return true; }
+    if (k.nav == Nav::BACK)   return false;
+    if (!redraw) { delay(10); continue; }
+    redraw = false;
+    d.clear(color::Black);
+    d.fillRect(0, 0, W, lay::px(d, 14), 0x0841); d.drawFastHLine(0, lay::px(d, 14), W, 0xFC00);
+    d.setText(0xFC00, 0x0841, lay::body(d)); d.text(lay::px(d, 4), lay::px(d, 3), "Default Sub-GHz Band");
+    for (int i = 0; i < 4; ++i) {
+      int y = lay::px(d, 22) + i * lay::px(d, 20);
+      bool f = (i == sel);
+      if (f) d.fillRect(lay::px(d, 4), y - 2, W - lay::px(d, 8), lay::px(d, 16), color::Navy);
+      d.setText(f ? color::Green : color::White, f ? color::Navy : color::Black, lay::body(d));
+      d.text(lay::px(d, 10), y, kLabels[i]);
+    }
+    d.fillRect(0, H - lay::px(d, 14), W, lay::px(d, 14), 0x0841);
+    d.setText(0x5AEB, 0x0841, lay::body(d));
+    d.text(lay::px(d, 4), H - lay::px(d, 12), ";/. pick  ENT=save  BACK=keep");
+    d.flush();
+  }
+}
+
 }  // namespace subghz
 
 // =====================================================================
@@ -705,6 +786,11 @@ class CapSubGhzModule : public Module {
       d.setText(color::Red, color::Black, 1.0f);
       d.text(10, 70, "CC1101 not found! Check Cap HAT");
       d.flush(); delay(1500); freeAll(); return false;
+    }
+    cc_band_pref = storage().cfgInt("subghz_band", CC_BAND_UNSET);
+    if (cc_band_pref != CC_BAND_UNSET) {
+      cc_freq_idx = cc_band_to_freq_idx(cc_band_pref);
+      cc_set_frequency(cc_frequencies[cc_freq_idx] / 1000.0f);
     }
     st_ = MENU; sel_ = 0; top_ = 0; dirty_ = true;
     return true;
@@ -753,6 +839,17 @@ class CapSubGhzModule : public Module {
       case Nav::SELECT: mode_ = modeMap_[sel_]; st_ = RUN; runEnter_ = true; return Tick::CONTINUE;
       default: break;
     }
+    if (ctx.key == 'b' || ctx.key == 'B') {
+      int picked = subghz::cc_band_pref;
+      if (subghz::cc_band_picker_popup(d, subghz::cc_band_pref, picked)) {
+        subghz::cc_band_pref = picked;
+        storage().cfgSetInt("subghz_band", subghz::cc_band_pref);
+        subghz::cc_freq_idx = subghz::cc_band_to_freq_idx(subghz::cc_band_pref);
+        subghz::cc_freq_mhz = subghz::cc_frequencies[subghz::cc_freq_idx] / 1000.0f;
+        if (subghz::cc_opened) subghz::cc_set_frequency(subghz::cc_freq_mhz);
+      }
+      dirty_ = true;
+    }
     if (!dirty_) return Tick::CONTINUE;
     dirty_ = false;
     const int W = d.width(), H = d.height(), lineH = lay::px(d, 16), listY = lay::px(d, 18);
@@ -771,7 +868,7 @@ class CapSubGhzModule : public Module {
       d.text(lay::px(d, 10), y + lay::px(d, 2), items_[idx]);
     }
     d.setText(color::DarkGray, color::Black, lay::body(d));
-    char ft[40]; snprintf(ft, sizeof ft, "%.2fMHz %s", subghz::cc_freq_mhz, subghz::cc_presets[subghz::cc_preset_idx].name);
+    char ft[48]; snprintf(ft, sizeof ft, "%.2fMHz %s  B=band", subghz::cc_freq_mhz, subghz::cc_presets[subghz::cc_preset_idx].name);
     d.text(lay::px(d, 4), H - lay::px(d, 11), ft);
     d.flush();
     return Tick::CONTINUE;
@@ -906,9 +1003,17 @@ class CapSubGhzModule : public Module {
       if (k.ch == 'c' || k.ch == 'C') { cc_isr_stop(); rx_ = false;
         if (cc_config_popup(d, cc_freq_idx, cc_preset_idx)) { freq_hz = cc_frequencies[cc_freq_idx] * 1000; cc_set_frequency(freq_hz / 1000000.0f); cc_apply_preset(cc_preset_idx); }
         memset(states_, 0, CC_NUM_TABLE_PROTOS * sizeof(SubGhzDecState)); garage_ = {0,0,0,false}; gbuf.clear();
-        cc_set_raw_rx(); cc_isr_start(); rx_ = true; last_draw = 0; }
+        cc_set_raw_rx(); cc_isr_start(); rx_ = true; lastSig = 0xFFFFFFFFu; last_draw = 0; }
 
       if (!detail) {
+        if (k.nav == Nav::LEFT || k.nav == Nav::RIGHT) {
+          cc_isr_stop(); rx_ = false;
+          cc_freq_idx = cc_cycle_quick_freq_idx(cc_freq_idx, (k.nav == Nav::LEFT) ? -1 : 1);
+          freq_hz = cc_frequencies[cc_freq_idx] * 1000;
+          cc_set_frequency(freq_hz / 1000000.0f); cc_apply_preset(cc_preset_idx);
+          memset(states_, 0, CC_NUM_TABLE_PROTOS * sizeof(SubGhzDecState)); garage_ = {0,0,0,false}; gbuf.clear();
+          cc_set_raw_rx(); cc_isr_start(); rx_ = true; lastSig = 0xFFFFFFFFu; last_draw = 0;
+        }
         if (k.nav == Nav::UP)   { if (sel > 0) sel--; follow = false; last_draw = 0; }
         if (k.nav == Nav::DOWN) { if (sel < (int)hist.size() - 1) sel++; if (sel >= (int)hist.size() - 1) follow = true; last_draw = 0; }
         if (k.nav == Nav::SELECT && !hist.empty()) { detail = true; last_draw = 0; }
@@ -986,7 +1091,7 @@ class CapSubGhzModule : public Module {
           for (int i = shown; i < maxVis; i++) d.fillRect(0, listY + i * lineH, W, lineH, color::Black);
         }
         d.fillRect(0, H - 14, W, 14, 0x0841); d.setText(0x5AEB, 0x0841, 1.0f);
-        d.text(4, H - 12, ";/. sel ENT=detail C=config BACK");
+        d.text(4, H - 12, ";/. sel ,// freq C=cfg BACK");
       }
       drawnMode = curMode; drawnSel = sel;
       d.flush(); delay(2);
@@ -1364,7 +1469,7 @@ class CapSubGhzModule : public Module {
     const int GY = 16, GH = 98, GB = GY + GH, NS_MAX = 240, NS = (W < 240) ? W : 240;  // narrow panels (AWOK Mini 128) shrink the sweep width; >=240 keeps 240 (reference-safe)
     struct SB { const char* name; float s; float e; };
     const SB bands[] = {{"315 MHz",310,320},{"433 MHz",425,445},{"868 MHz",860,875},{"915 MHz",905,925},{"Full",300,928}};
-    int band = 1; float vs = bands[1].s, ve = bands[1].e; int cursor = NS / 2;
+    int band = cc_band_to_spectrum_idx(cc_band_pref); float vs = bands[band].s, ve = bands[band].e; int cursor = NS / 2;
     static float rssi[NS_MAX], peak[NS_MAX];
     for (int i = 0; i < NS; i++) { rssi[i] = -130; peak[i] = -130; }
     float peak_f = 0, peak_db = -130; cc_apply_preset(0);
@@ -1419,7 +1524,7 @@ class CapSubGhzModule : public Module {
     const int SPEC_H = 36, WF_Y = 16 + SPEC_H, WF_H = 106 - SPEC_H, WF_BOT = WF_Y + WF_H, NS_MAX = 240, NS = (W < 240) ? W : 240;  // narrow panels shrink sweep width; >=240 keeps 240 (reference-safe)
     struct WB { const char* name; float s; float e; };
     const WB bands[] = {{"315 MHz",310,320},{"433 MHz",425,445},{"433 Narrow",433,435},{"868 MHz",860,875},{"915 MHz",905,925},{"Full",300,928}};
-    const int NB = 6; int band = 1; float vs = bands[1].s, ve = bands[1].e;
+    const int NB = 6; int band = cc_band_to_waterfall_idx(cc_band_pref); float vs = bands[band].s, ve = bands[band].e;
     uint8_t* buf = (uint8_t*)malloc(NS * WF_H); if (!buf) { toMenu(); return Tick::CONTINUE; }
     memset(buf, 0, NS * WF_H); int row = 0; float peak_f = 0, peak_db = -130; cc_apply_preset(0);
     float noise_floor = -100.0f; static float spec_peak[NS_MAX]; for (int i = 0; i < NS; i++) spec_peak[i] = -130.0f;
@@ -1652,6 +1757,24 @@ class CapSubGhzModule : public Module {
       if (buf_pos >= RAW_BUF && has_sd) { raw_file.print("RAW_Data:"); for (int i = 0; i < buf_pos; i++) raw_file.printf(" %d", raw_buf[i]); raw_file.println(); buf_pos = 0; }
       unsigned long now = millis(); if (now - last_draw < 150) continue; last_draw = now;
       SgKey k = sg_key(); if (k.nav == Nav::BACK) recording = false;
+      if (total_pulses == 0 && (k.nav == Nav::LEFT || k.nav == Nav::RIGHT)) {
+        cc_freq_idx = cc_cycle_quick_freq_idx(cc_freq_idx, (k.nav == Nav::LEFT) ? -1 : 1);
+        freq_hz = cc_frequencies[cc_freq_idx] * 1000;
+        cc_set_frequency(freq_hz / 1000000.0f); cc_apply_preset(cc_preset_idx); cc_set_raw_rx();
+        if (has_sd) {
+          raw_file.close();
+          raw_file = storage().open(fname, "w", true);
+          has_sd = (bool)raw_file;
+          if (has_sd) {
+            raw_file.println("Filetype: Flipper SubGhz RAW File"); raw_file.println("Version: 1");
+            raw_file.printf("Frequency: %lu\n", (unsigned long)freq_hz);
+            raw_file.printf("Preset: FuriHalSubGhzPreset%s\n", cc_presets[cc_preset_idx].sub_name);
+            raw_file.println("Protocol: RAW");
+          }
+        }
+        last_level = digitalRead(CC_GDO0);
+        last_edge = micros();
+      }
       float elapsed = (now - rec_start) / 1000.0f; char l[48];
       // Flicker fix: no full-body flash. The header/footer bars and the two stat lines repaint in
       // place with their own opaque backgrounds and FIXED-WIDTH text (so no stale chars and no
@@ -1671,7 +1794,7 @@ class CapSubGhzModule : public Module {
           int y1 = high ? (wf_mid - wf_h / 3) : (wf_mid + 2); Color c = high ? color::Green : 0x03E0;
           d.fillRect(max(0, x - bar_w + 1), y1, wf_h / 3, bar_w > 1 ? bar_w : 1, c); x -= bar_w; }
       }
-      d.fillRect(0, H - 14, W, 14, 0x0841); d.setText(0x5AEB, 0x0841, 1.0f); d.text(4, H - 12, "BACK=stop"); d.flush();
+      d.fillRect(0, H - 14, W, 14, 0x0841); d.setText(0x5AEB, 0x0841, 1.0f); d.text(4, H - 12, total_pulses == 0 ? ",// freq  BACK=stop" : "BACK=stop"); d.flush();
     }
     if (buf_pos > 0 && has_sd) { raw_file.print("RAW_Data:"); for (int i = 0; i < buf_pos; i++) raw_file.printf(" %d", raw_buf[i]); raw_file.println(); }
     if (has_sd) raw_file.close();
