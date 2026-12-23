@@ -529,7 +529,7 @@ class SettingsModule : public Module {
     addCand(1, -1);                              // Cardputer Grove default
     if (candN_ == 0) addCand(1, -1);             // never empty
     for (int i = 0; i < candN_; i++) { candScore_[i] = 0; candBaud_[i] = 0; }
-    sweeping_ = true; swOpen_ = false; swCi_ = 0; swBi_ = 0; swLocked_ = false;
+    sweeping_ = true; swOpen_ = false; swDrv_ = false; swCi_ = 0; swBi_ = 0; swLocked_ = false;
     swResults_ = false; swSel_ = 0; swBestIdx_ = 0;
     swBestScore_ = 0; swBestRx_ = candRx_[0]; swBestTx_ = candTx_[0];
     swBestBaud_ = storage().cfgInt("baudrate_gps", kSwBauds[0]);
@@ -541,7 +541,7 @@ class SettingsModule : public Module {
   // (instead of silently auto-locking, which could "proc" on a noisy non-GPS port). The best-scoring
   // port is pre-highlighted so a single SELECT reproduces the old auto-detect.
   void endSweep() {
-    gps_.end();
+    gps_.end(); swDrv_ = false;
     sweeping_ = false; swOpen_ = false; gpsStarted_ = false;
     swResults_ = true; swSel_ = swBestIdx_; swDrawn_ = false;
   }
@@ -558,15 +558,31 @@ class SettingsModule : public Module {
     storage().cfgSetInt("gps_tx", strTx_);
     if      (strRx_ == 15 && strTx_ == 13) storage().cfgSetInt("gps_pins_mode", 1);
     else if (strRx_ == 1  && strTx_ == -1) storage().cfgSetInt("gps_pins_mode", 0);
-    gps_.end();
+    gps_.end(); swDrv_ = false;
   }
 
   Tick sweepStep(Context& ctx) {
     Display& d = ctx.display;
     if (!swOpen_) {
       int rx = candRx_[swCi_], tx = candTx_[swCi_], baud = kSwBauds[swBi_];
-      gps_.end(); gps_.begin(baud, SERIAL_8N1, rx, tx);
-      swOpen_ = true; swT0_ = millis(); swScore_ = 0; swLast_ = 0;
+      // Probe READ-ONLY: never drive a TX pin. A GPS free-runs its NMEA with no host command,
+      // so we only need RX. Crucially, the candidate list includes a "Port A swapped" pair
+      // (RX=gps_tx, TX=gps_rx): probing it with a real TX would configure the module's OWN TX
+      // output pin (e.g. GPIO15 on the Cardputer ADV HAT) as an ESP output too -> two drivers
+      // fighting on one line. That electrical contention wedged the GPS so it stopped streaming
+      // until a hardware power-cycle: the FIRST sweep worked, then every later sweep (and
+      // wardriving) read silence on ALL ports -- and a software reboot did NOT recover it,
+      // because the module, not the ESP, was stuck. Driving TX=-1 reads every candidate safely.
+      // The driver is also installed once per sweep (then retuned) to minimise UART churn.
+      (void)tx;
+      if (!swDrv_) { gps_.begin(baud, SERIAL_8N1, rx, -1); swDrv_ = true; swCurRx_ = rx; }
+      else {
+        if (rx != swCurRx_) { gps_.setPins((int8_t)rx, -1); swCurRx_ = rx; }
+        gps_.updateBaudRate((unsigned long)baud);
+      }
+      while (gps_.available()) gps_.read();   // drop bytes buffered at the previous baud/pins
+      swOpen_ = true; swT0_ = millis(); swScore_ = 0;
+      swCk_ = 0; swCkHi_ = 0; swCkState_ = 0;
       d.clear(color::Black);
       d.setText(color::Cyan, color::Black, lay::body(d));
       char h[48]; snprintf(h, sizeof h, "GPS diag  RX%d TX%d", candRx_[0], candTx_[0]); d.text(lay::px(d, 2), lay::px(d, 2), h);
@@ -575,14 +591,42 @@ class SettingsModule : public Module {
       snprintf(h, sizeof h, "@ %d baud ...", baud);         d.text(lay::px(d, 2), lay::px(d, 28), h);
       d.flush();
     }
+    // Score by VALID NMEA CHECKSUM, not raw byte frequency. A real sentence is
+    // "$....*HH" where HH = XOR of every char between '$' and '*'. Reading a GPS at the
+    // WRONG baud (e.g. a 115200 module probed at 9600) yields dense garbage in which a
+    // byte-frequency scorer ('$', '$G', '\n' counts) randomly crossed the lock threshold
+    // -> the sweep false-locked a wrong baud and SKIPPED the correct one (and, if the user
+    // accepted it, poisoned the saved baudrate_gps so wardriving never got a fix). Garbage
+    // essentially never produces a self-consistent XOR checksum, so this only locks on real
+    // NMEA. Each validated sentence is worth +12; lock needs 2 (>=24), which keeps the
+    // existing NMEA/data/silent result-row thresholds unchanged.
     while (gps_.available()) {
       char c = (char)gps_.read();
-      if      (c == '$') swScore_ += 2;
-      else if (swLast_ == '$' && c == 'G') swScore_ += 6;   // $GP.. / $GN..
-      else if (c == '\n') swScore_ += 1;
-      swLast_ = c;
+      switch (swCkState_) {
+        case 0:                                   // idle: wait for sentence start
+          if (c == '$') { swCk_ = 0; swCkState_ = 1; }
+          break;
+        case 1:                                   // body: XOR until '*'
+          if      (c == '*')  swCkState_ = 2;
+          else if (c == '$')  swCk_ = 0;          // nested/restart
+          else if (c == '\r' || c == '\n') swCkState_ = 0;   // truncated, drop
+          else                swCk_ ^= (uint8_t)c;
+          break;
+        case 2: {                                 // high checksum nibble
+          int hv = hexVal(c);
+          if (hv < 0) { swCkState_ = (c == '$') ? (swCk_ = 0, 1) : 0; }
+          else        { swCkHi_ = (uint8_t)hv; swCkState_ = 3; }
+          break;
+        }
+        case 3: {                                 // low nibble -> validate
+          int lv = hexVal(c);
+          if (lv >= 0 && (uint8_t)((swCkHi_ << 4) | lv) == swCk_) swScore_ += 12;
+          swCkState_ = (c == '$') ? (swCk_ = 0, 1) : 0;
+          break;
+        }
+      }
     }
-    bool locked = (swScore_ >= 24);                          // valid NMEA on this combo
+    bool locked = (swScore_ >= 24);                          // >=2 checksum-valid sentences
     // Dwell must span a full 1 Hz NMEA burst: a GPS streams its sentence burst only
     // ~once per second, so a 650 ms window missed the burst on a good port/baud a large
     // fraction of the time (random phase) -> the sweep flagged a working GPS as silent.
@@ -639,7 +683,7 @@ class SettingsModule : public Module {
   }
 
   Tick loopGpsDiag(Context& ctx) {
-    if (ctx.nav == Nav::BACK) { gps_.end(); st_ = LIST; dirty_ = true; return Tick::CONTINUE; }
+    if (ctx.nav == Nav::BACK) { gps_.end(); swDrv_ = false; st_ = LIST; dirty_ = true; return Tick::CONTINUE; }
     if (sweeping_) return sweepStep(ctx);
     if (swResults_) return resultsStep(ctx);
     if (!gpsStarted_) { gps_.begin(strBaud_, SERIAL_8N1, strRx_, strTx_); gpsStarted_ = true; gpsT_ = 0; sats_ = -1; fix_ = false; lat_ = lon_ = 0; }
@@ -746,7 +790,15 @@ class SettingsModule : public Module {
   bool swResults_ = false, swDrawn_ = false;        // scan done -> show the pick-a-port list / drawn?
   int  swSel_ = 0, swBestIdx_ = 0;                  // highlighted row / best-scoring port
   int  strRx_ = 1, strTx_ = -1, strBaud_ = 115200;
-  uint32_t swT0_ = 0; char swLast_ = 0;
+  uint32_t swT0_ = 0;
+  uint8_t swCk_ = 0, swCkHi_ = 0, swCkState_ = 0;   // streaming NMEA checksum validator state
+  bool swDrv_ = false; int swCurRx_ = 999;   // UART1 driver installed once per sweep (RX-only probe)
+  static int hexVal(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+  }
 };
 
 inline constexpr SettingsModule::Item SettingsModule::kItems[];
