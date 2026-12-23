@@ -160,6 +160,10 @@ void kernelRequestModule(const char* name, const char* arg) {
 }
 const char* kernelLaunchArg() { return s_launchArg.c_str(); }
 
+// Visible-menu introspection for Settings' "Auto at boot" picker (index == casetostartatboot).
+const char* kernelMenuLabel(int index) { return (index >= 0 && index < s_count) ? s_labels[index] : nullptr; }
+int         kernelMenuCount() { return s_count; }
+
 // Background service (V1 global captive portal). Registered by the portal module; the
 // Kernel pumps it every frame of the menu and of any running module.
 static void (*s_bgPump)()   = nullptr;

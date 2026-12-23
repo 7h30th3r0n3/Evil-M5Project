@@ -30,6 +30,13 @@ extern Kernel kernel;
 void        kernelRequestModule(const char* name, const char* arg = "");
 const char* kernelLaunchArg();
 
+// Visible menu introspection, so Settings can let the user pick the "Auto at boot"
+// module by NAME instead of a bare index (the index shifts when modules are added).
+// kernelMenuLabel returns the label for a visible menu index, or nullptr if out of range;
+// kernelMenuCount is the number of visible items (= the valid range for casetostartatboot).
+const char* kernelMenuLabel(int index);
+int         kernelMenuCount();
+
 // Background service hook (V1 global captive portal). A module (the captive portal)
 // registers a pump callback + an "is it still active?" predicate; the Kernel then
 // services it every frame of BOTH the menu loop AND any running module, so the portal

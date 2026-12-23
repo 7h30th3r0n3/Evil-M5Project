@@ -79,7 +79,7 @@ class SettingsModule : public Module {
   enum Type { TOGGLE, VALUE, ACTION, FILEPICK_T };
   enum St   { LIST, FILEPICK, GPSDIAG, MSG, ADJUST, PICK };
   enum AdjKind { A_BRIGHT = 0, A_VOL = 1 };
-  enum PkKind  { PK_BAUD = 0, PK_IP = 1, PK_GPSPORT = 2 };
+  enum PkKind  { PK_BAUD = 0, PK_IP = 1, PK_GPSPORT = 2, PK_AUTOFN = 3 };
 
   // Curated cross-device GPS UART pairs: Port A (the red Grove where the M5 GPS unit plugs) for
   // the M5 devices, the Cardputer ADV radio-HAT GNSS pins, and the plain Grove RX1. These are a
@@ -147,7 +147,7 @@ class SettingsModule : public Module {
     {"Save current Portal & SSID",ACTION,     nullptr,             0,   0, 0,   0,  "saveportal"},
     {"Download /evil (WiFi)",     ACTION,     nullptr,             0,   0, 0,   0,  "dlsdcard"},
     {"Auto at boot",              TOGGLE,     "startatboot",       0,   0, 1,   1,  nullptr},
-    {"Set Auto Function",         VALUE,      "casetostartatboot", 6,   0, 116, 1,  nullptr},
+    {"Set Auto Function",         ACTION,     nullptr,             0,   0, 0,   0,  "autofn"},
     {"Set Auto Countdown",        VALUE,      "boot_countdown",    3,   0, 10,  1,  nullptr},
 #if defined(BOARD_TAB5)
     {"Set CPU Frequency",         VALUE,      "cpu_freq",          400, 360, 400, 40, nullptr},   // ESP32-P4: 360/400 MHz
@@ -230,6 +230,7 @@ class SettingsModule : public Module {
       else if (!strcmp(it.arg, "volume"))     openAdjust(ctx, A_VOL);
       else if (!strcmp(it.arg, "baud"))       openPick(ctx, PK_BAUD);
       else if (!strcmp(it.arg, "gpsport"))    openPick(ctx, PK_GPSPORT);
+      else if (!strcmp(it.arg, "autofn"))     openPick(ctx, PK_AUTOFN);
       else if (!strcmp(it.arg, "portalip"))   openPick(ctx, PK_IP);
       else if (!strcmp(it.arg, "gpsdiag")) {
         st_ = GPSDIAG; startSweep();
@@ -350,6 +351,10 @@ class SettingsModule : public Module {
       // Pre-highlight the entry matching the saved pins (fall back to Auto).
       int rx = storage().cfgInt("gps_rx", -1), tx = storage().cfgInt("gps_tx", -1); pkSel_ = 0;
       for (int i = 0; i < pkCount_; i++) if (gpRx_[i] == rx && gpTx_[i] == tx) { pkSel_ = i; break; }
+    } else if (kind == PK_AUTOFN) {
+      pkCount_ = evil::kernelMenuCount();                 // one entry per visible menu module
+      int cur = storage().cfgInt("casetostartatboot", 0); // saved autostart index -> pre-highlight it
+      pkSel_ = (cur >= 0 && cur < pkCount_) ? cur : 0;
     } else {
       pkCount_ = 2; pkVals_[0] = 0; pkVals_[1] = 1;
       pkSel_ = storage().cfgInt("portal_ip_sel", 0); if (pkSel_ < 0 || pkSel_ > 1) pkSel_ = 0;
@@ -360,6 +365,7 @@ class SettingsModule : public Module {
   const char* pkLabel(int i) {
     if (pkKind_ == PK_BAUD) { static char b[12]; snprintf(b, sizeof b, "%d", pkVals_[i]); return b; }
     if (pkKind_ == PK_GPSPORT) return gpLbl_[i];
+    if (pkKind_ == PK_AUTOFN) { const char* n = evil::kernelMenuLabel(i); return n ? n : "?"; }
     return (i == 0) ? "192.168.4.1" : "172.0.0.1";
   }
 
@@ -382,6 +388,10 @@ class SettingsModule : public Module {
           else if (rx == 1  && tx == -1) storage().cfgSetInt("gps_pins_mode", 0);
           char m[48]; snprintf(m, sizeof m, "GPS Port: %s", gpLbl_[pkSel_]);
           showMsg(ctx, m, 5, 1000);
+        } else if (pkKind_ == PK_AUTOFN) {
+          storage().cfgSetInt("casetostartatboot", pkSel_);   // save the chosen module's index
+          char m[56]; snprintf(m, sizeof m, "Auto Function: %s", pkLabel(pkSel_));
+          showMsg(ctx, m, 5, 1000);
         } else {
           storage().cfgSetInt("portal_ip_sel", pkSel_);
           char m[40]; snprintf(m, sizeof m, "Captive IP set to %s", pkLabel(pkSel_));
@@ -397,7 +407,8 @@ class SettingsModule : public Module {
   void drawPick(Context& ctx) {
     Display& d = ctx.display;
     const char* title = pkKind_ == PK_BAUD ? "Select GPS Baudrate"
-                      : pkKind_ == PK_GPSPORT ? "Select GPS Port" : "Select Captive IP";
+                      : pkKind_ == PK_GPSPORT ? "Select GPS Port"
+                      : pkKind_ == PK_AUTOFN ? "Auto at boot: module" : "Select Captive IP";
     evil::drawCardList(d, title, pkCount_, pkSel_, [this](int i){ return String(pkLabel(i)); });
   }
 
