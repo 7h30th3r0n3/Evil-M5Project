@@ -569,7 +569,12 @@ class SettingsModule : public Module {
       swLast_ = c;
     }
     bool locked = (swScore_ >= 24);                          // valid NMEA on this combo
-    if (locked || millis() - swT0_ > 650) {
+    // Dwell must span a full 1 Hz NMEA burst: a GPS streams its sentence burst only
+    // ~once per second, so a 650 ms window missed the burst on a good port/baud a large
+    // fraction of the time (random phase) -> the sweep flagged a working GPS as silent.
+    // 1500 ms (> the 1 s period) guarantees catching at least one burst; a locking port
+    // still exits the instant its burst arrives, so correct combos stay fast.
+    if (locked || millis() - swT0_ > 1500) {
       // Record this port's best result (score + the baud that produced it) for the pick list.
       if (swScore_ > candScore_[swCi_]) { candScore_[swCi_] = swScore_; candBaud_[swCi_] = kSwBauds[swBi_]; }
       if (swScore_ > swBestScore_) { swBestScore_ = swScore_; swBestIdx_ = swCi_; swBestRx_ = candRx_[swCi_]; swBestTx_ = candTx_[swCi_]; swBestBaud_ = kSwBauds[swBi_]; }
