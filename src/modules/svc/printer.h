@@ -151,7 +151,7 @@ class PrinterDetectModule : public Module {
           entry_.done = false;
           String in = entry_.buf; in.trim();
           if (in == "ok") { IPAddress ip = WiFi.localIP(); char t[16]; sprintf(t, "%d.%d.%d", ip[0], ip[1], ip[2]); base_ = t; startScan(ctx); }
-          else if (validateBaseIP(in)) { base_ = in; startScan(ctx); }
+          else if (parseBaseIP(in, base_)) { startScan(ctx); }
           else { retryT0_ = millis(); st_ = RETRY; drawRetry(ctx); }
         }
         break;
@@ -196,10 +196,20 @@ class PrinterDetectModule : public Module {
   static const char* promptStr(Context& ctx) {
     return ctx.display.width() < 240 ? "Base IP (192.168.1):" : "Enter base IP (192.168.1):";
   }
-  static bool validateBaseIP(const String& s) {
-    int dots = 0;
-    for (int i = 0; i < (int)s.length(); i++) { char c = s.charAt(i); if (c == '.') dots++; else if (c < '0' || c > '9') return false; }
-    return dots == 2;
+  // Accept a /24 base "A.B.C" OR a full host IP "A.B.C.D" (the 4th octet is ignored;
+  // the sweep always covers .1-.254). Each octet must be 0-255. On success base3 is
+  // normalized to the first three octets "A.B.C" for the scan and display.
+  static bool parseBaseIP(const String& s, String& base3) {
+    int oct[4] = {0, 0, 0, 0}, n = 0, cur = 0; bool any = false;
+    for (int i = 0; i <= (int)s.length(); i++) {
+      char c = (i < (int)s.length()) ? s.charAt(i) : '.';
+      if (c >= '0' && c <= '9') { cur = cur * 10 + (c - '0'); if (cur > 255) return false; any = true; }
+      else if (c == '.') { if (!any || n >= 4) return false; oct[n++] = cur; cur = 0; any = false; }
+      else return false;
+    }
+    if (n != 3 && n != 4) return false;
+    char t[16]; snprintf(t, sizeof t, "%d.%d.%d", oct[0], oct[1], oct[2]); base3 = t;
+    return true;
   }
   static bool isPrinter(IPAddress ip, uint32_t to) { WiFiClient c; c.setTimeout(to); bool ok = c.connect(ip, 9100, to); c.stop(); return ok; }
 
