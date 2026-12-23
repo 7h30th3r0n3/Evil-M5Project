@@ -54,6 +54,11 @@ class GpsCore {
     // is the per-board default (T-Deck Plus = 38400) when nothing is saved. (Was "gps_baud": a stray key
     // Settings never wrote, so changing the baud in Settings had no effect on the actual reader.)
     if (baud == 0)  baud  = (uint32_t)storage().cfgInt("baudrate_gps", EVIL_GPS_BAUD);
+    // Force a clean UART re-init: GPS Diagnostics drives the SAME UART1 through its own
+    // HardwareSerial instance, and its open/close sweep can leave the driver in a state
+    // that a plain begin() does not recover (the live reader then reads nothing until a
+    // hardware reset). end() first -> uart_driver_delete, so begin() installs fresh.
+    ser_.end();
     ser_.begin(baud, SERIAL_8N1, rxPin, txPin);
     started_ = true;
   }

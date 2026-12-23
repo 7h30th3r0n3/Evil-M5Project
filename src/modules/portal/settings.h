@@ -42,6 +42,9 @@ class SettingsModule : public Module {
   uint32_t    caps() const override { return CAP_SD; }
 
   bool enter(Context& ctx) override { sel_ = 0; top_ = 0; st_ = LIST; dirty_ = true; launchReq_ = false; (void)ctx; return true; }
+  // Never leave UART1 (the GPS port) held when Settings closes: GPS Diagnostics drives it,
+  // and a dangling open would starve the live GPS reader in wardriving/wigle/map.
+  void exit(Context& ctx) override { (void)ctx; if (gpsStarted_ || swOpen_) gps_.end(); }
   bool launchReq_ = false;   // set when an ACTION chains to another module (download /evil); loop() then exits
 
   Tick loop(Context& ctx) override {
