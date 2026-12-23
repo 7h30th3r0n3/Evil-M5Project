@@ -298,6 +298,26 @@ if [ -f "$BLEADV" ] && ! grep -q 'parse each advertisement independently' "$BLEA
   patch -p1 -d "$CORE" < "$ROOT/patches/ble-advertiseddevice-no-accumulate.patch" >/dev/null && echo "[build] applied BLE no-accumulate patch"
 fi
 
+# M5GFX 0.2.24 Cardputer-ADV autodetect fix (idempotent): when an expansion HAT
+# pulls GPIO5 & GPIO6 HIGH at boot, M5GFX overwrites the GPIO bitmask `result`
+# during the VAMeter I2C probe, clearing bits 2..3 (G8/G9) and misidentifying
+# Cardputer-ADV (hw=24) as legacy Cardputer (hw=14).
+M5GFX_DIR=""
+if [ -n "${ARDUINO_DIRECTORIES_USER:-}" ] && [ -f "$ARDUINO_DIRECTORIES_USER/libraries/M5GFX/src/M5GFX.cpp" ]; then
+  M5GFX_DIR="$ARDUINO_DIRECTORIES_USER/libraries/M5GFX"
+else
+  USER_SKETCH="$("$ACLI" config get directories.user 2>/dev/null || true)"
+  for _d in "$USER_SKETCH" "$HOME/Arduino" "$HOME/Documents/Arduino"; do
+    if [ -n "$_d" ] && [ -f "$_d/libraries/M5GFX/src/M5GFX.cpp" ]; then
+      M5GFX_DIR="$_d/libraries/M5GFX"
+      break
+    fi
+  done
+fi
+if [ -n "$M5GFX_DIR" ] && grep -q 'result = (m5gfx::i2c::transactionWrite(1, 0x40' "$M5GFX_DIR/src/M5GFX.cpp"; then
+  patch -p1 -d "$M5GFX_DIR" < "$ROOT/patches/m5gfx-cardputer-adv-autodetect.patch" >/dev/null && echo "[build] applied M5GFX Cardputer-ADV autodetect patch"
+fi
+
 # SSH Shell needs LibSSH-ESP32 (real SSH session in src/modules/net/ssh_backend.cpp).
 # Install it into the toolchain sketchbook once, idempotently.
 if ! "$ACLI" lib list 2>/dev/null | grep -qi 'LibSSH-ESP32'; then
