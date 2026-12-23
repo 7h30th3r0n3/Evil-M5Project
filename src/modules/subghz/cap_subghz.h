@@ -54,7 +54,8 @@
 #include "../../core/module.h"
 #include "../../core/board.h"      // board().input - V1 kp()/keyRelease() via Input facade
 #include "../../core/storage.h"
-#include "../../core/evilpins.h"   // optional /evil/evilpins.conf CC1101 pin override (Hydra RF etc.)
+#include "../../core/evilpins.h"   // optional /evil/evilpins.conf CC1101 pin override
+#include "../../core/rf_bus.h"     // contention-free CC1101 auto-detection & SPI peer isolation
 #include "../../core/theme.h"
 #include "tpms.h"          // evil::tpms::decodeAll - 35 TPMS decoders
 #include "protopirate.h"   // evil::pp::decode - car-key/PSA/ARF decoders
@@ -71,22 +72,36 @@ namespace subghz {
 // these from the "CC1101_Pins" block on module enter; absent file -> defaults kept.
 static int CC_CS = 5, CC_MOSI = 14, CC_MISO = 39, CC_SCLK = 40;
 static int CC_GDO0 = 15, CC_RFSW0 = 13;
+static bool cc_explicit_pins = false;
 
-// Apply /evil/evilpins.conf "CC1101_Pins" overrides (Bruce keys sck/miso/mosi/cs/io0,
-// Evil extension "rfsw" for the Cap RF switch). Only keys present in the file move;
-// everything else stays at the Cardputer-ADV default, so stock boards are unchanged.
+static bool cc_has_explicit_pins() {
+  if (evilpins::raw().length() == 0) evilpins::tried() = false;
+  evilpins::ensureLoaded();
+  const String& s = evilpins::raw();
+  if (s.length() == 0) return false;
+  int ds = 0, de = s.length(), gs = 0, ge = 0, os = 0, oe = 0;
+  String mac = evilpins::macStr();
+  if      (evilpins::findObj(s, 0, mac.c_str(), gs, ge)) { ds = gs; de = ge; }
+  else if (evilpins::findObj(s, 0, "*",         gs, ge)) { ds = gs; de = ge; }
+  return evilpins::findObj(s, ds, "CC1101_Pins", os, oe) && (os < de);
+}
+
+// Apply /evil/evilpins.conf "CC1101_Pins" overrides when present; otherwise cc_open()
+// runs contention-free auto-detection (CS=13 -> CS=5) on the shared Cardputer-ADV SPI bus.
 static void cc_load_pins() {
   CC_SCLK = 40; CC_MISO = 39; CC_MOSI = 14;
   CC_CS = 5; CC_GDO0 = 15; CC_RFSW0 = 13;
-  if (evilpins::raw().length() == 0) evilpins::reload();
-  CC_SCLK  = evilpins::pin("CC1101_Pins", "sck",  CC_SCLK);
-  CC_MISO  = evilpins::pin("CC1101_Pins", "miso", CC_MISO);
-  CC_MOSI  = evilpins::pin("CC1101_Pins", "mosi", CC_MOSI);
-  CC_CS    = evilpins::pin("CC1101_Pins", "cs",   CC_CS);
-  CC_GDO0  = evilpins::pinAlias("CC1101_Pins", "io0", "gdo0", CC_GDO0);   // accept io0 or gdo0
-  CC_RFSW0 = evilpins::pin("CC1101_Pins", "rfsw", CC_RFSW0);              // Cap RF switch GPIO
-  Serial.printf("[CAPSUBGHZ] pins SCLK=%d MISO=%d MOSI=%d CS=%d GDO0=%d RFSW=%d\n",
-                CC_SCLK, CC_MISO, CC_MOSI, CC_CS, CC_GDO0, CC_RFSW0);
+  cc_explicit_pins = cc_has_explicit_pins();
+  if (cc_explicit_pins) {
+    CC_SCLK  = evilpins::pin("CC1101_Pins", "sck",  CC_SCLK);
+    CC_MISO  = evilpins::pin("CC1101_Pins", "miso", CC_MISO);
+    CC_MOSI  = evilpins::pin("CC1101_Pins", "mosi", CC_MOSI);
+    CC_CS    = evilpins::pin("CC1101_Pins", "cs",   CC_CS);
+    CC_GDO0  = evilpins::pinAlias("CC1101_Pins", "io0", "gdo0", CC_GDO0);  // accept io0 or gdo0
+    CC_RFSW0 = evilpins::pin("CC1101_Pins", "rfsw", CC_RFSW0);
+    Serial.printf("[CAPSUBGHZ] explicit pins SCLK=%d MISO=%d MOSI=%d CS=%d GDO0=%d RFSW=%d\n",
+                  CC_SCLK, CC_MISO, CC_MOSI, CC_CS, CC_GDO0, CC_RFSW0);
+  }
 }
 
 // Fast-GPIO set/clear for the (now runtime) GDO0 pin in the bit-bang TX engine.
@@ -176,37 +191,36 @@ static void cc_set_rf_switch(float f){
 static void cc_set_pa(float f){ uint8_t pa=(f>800.0f)?0xC2:0xC0; const CCPreset& p=cc_presets[cc_preset_idx]; uint8_t t[8]; memcpy(t,p.pa_table,8); if(p.is_ook)t[1]=pa; else t[0]=pa; cc_write_burst(CC_PA_TABLE,t,8); }
 static void cc_apply_preset(int idx){ cc_strobe(CC_SIDLE); const CCPreset& p=cc_presets[idx]; for(int i=0;i<p.patch_count;i++) cc_write_reg(p.patches[i].addr,p.patches[i].val); cc_preset_idx=idx; cc_set_pa(cc_freq_mhz); }
 static void cc_set_frequency(float f){ cc_freq_mhz=f; cc_strobe(CC_SIDLE); uint32_t hz=(uint32_t)(f*1e6f); uint32_t w=(uint32_t)((uint64_t)hz*65536ULL/CC_FOSC); cc_write_reg(CC_FREQ2,(w>>16)&0xFF); cc_write_reg(CC_FREQ1,(w>>8)&0xFF); cc_write_reg(CC_FREQ0,w&0xFF); cc_strobe(0x33); delay(2); cc_set_rf_switch(f); cc_set_pa(f); }
-static bool cc_wait_miso_low(uint32_t timeout_us = 5000UL){
-  if (CC_MISO < 0) return true;
-  const uint32_t t0 = micros();
-  while (digitalRead(CC_MISO) != LOW) {
-    if ((uint32_t)(micros() - t0) >= timeout_us) return false;
-  }
-  return true;
-}
-// TI CC1101 SWRS061I §10.1 manual wake from SPWD + SRES with MISO-ready wait.
-static void cc_reset_wake(){
-  digitalWrite(CC_CS, HIGH); delayMicroseconds(10);
-  digitalWrite(CC_CS, LOW);  delayMicroseconds(10);
-  digitalWrite(CC_CS, HIGH); delayMicroseconds(45);
-  cc_spi->beginTransaction(SPISettings(500000, MSBFIRST, SPI_MODE0));
-  digitalWrite(CC_CS, LOW);
-  if (cc_wait_miso_low(5000UL)) {
-    cc_spi->transfer(CC_SRES);
-    cc_wait_miso_low(5000UL);
-  }
-  digitalWrite(CC_CS, HIGH);
-  cc_spi->endTransaction();
-}
 static bool cc_open(){
   if (cc_opened) return true;
-  digitalWrite(CC_CS, HIGH); pinMode(CC_CS, OUTPUT); digitalWrite(CC_CS, HIGH);
-  pinMode(CC_GDO0, INPUT);
-  cc_reset_wake();
-  delay(5);
-  uint8_t v = cc_read_status(CC_VERSION);
-  Serial.printf("[CAPSUBGHZ] CC1101 ver=0x%02X %s\n", v, (v == 0x00 || v == 0xFF) ? "absent" : "OK");
-  if (v == 0x00 || v == 0xFF) { pinMode(CC_CS, INPUT); return false; }
+  rfbus::ArduinoSpiHal hal{cc_spi, 500000UL, CC_MISO};
+  uint8_t v = 0;
+  if (cc_explicit_pins) {
+    if (CC_SCLK == 40 && CC_MISO == 39 && CC_MOSI == 14) {
+      rfbus::isolateCardputerPeers(hal, CC_CS, CC_GDO0);
+    }
+    if (!rfbus::probeCc1101Candidate(hal, CC_CS, CC_GDO0, &v)) {
+      if (CC_SCLK == 40 && CC_MISO == 39 && CC_MOSI == 14 && CC_CS != 6 && CC_GDO0 != 6) {
+        hal.pinModeInput(6);
+      }
+      Serial.printf("[CAPSUBGHZ] CC1101 absent on explicit CS=%d\n", CC_CS);
+      return false;
+    }
+    Serial.printf("[CAPSUBGHZ] CC1101 explicit CS=%d GDO0=%d RFSW=%d ver=0x%02X OK\n",
+                  CC_CS, CC_GDO0, CC_RFSW0, v);
+  } else {
+    rfbus::SubGhzPins det;
+    if (!rfbus::probeCardputerSubGhz(hal, det)) {
+      Serial.println("[CAPSUBGHZ] CC1101 auto-detect absent (tried CS=13, CS=5)");
+      return false;
+    }
+    CC_SCLK = det.sck; CC_MISO = det.miso; CC_MOSI = det.mosi;
+    CC_CS = det.cs; CC_GDO0 = det.gdo0; CC_RFSW0 = det.rfsw;
+    v = det.ver;
+    Serial.printf("[CAPSUBGHZ] auto-detected CC1101 (CS=%d GDO0=%d RFSW=%d ver=0x%02X OK)\n",
+                  CC_CS, CC_GDO0, CC_RFSW0, v);
+  }
+  if (CC_RFSW0 >= 0) pinMode(CC_RFSW0, OUTPUT);
   cc_apply_preset(cc_preset_idx);
   cc_set_frequency(cc_freq_mhz);
   cc_opened = true;
@@ -842,7 +856,8 @@ class CapSubGhzModule : public Module {
     // manually by cc_spi_begin/end.
     cc_load_pins();   // apply /evil/evilpins.conf CC1101 overrides (if any) before the bus is bound
     Serial.println("[CAPSUBGHZ] enter: bind global SPI bus to HAT pins (shared with SD)");
-    SPI.begin(CC_SCLK, CC_MISO, CC_MOSI, CC_CS);
+    // Pass -1 for SS so SPI.begin does not drive G5 before contention-free auto-probe.
+    SPI.begin(CC_SCLK, CC_MISO, CC_MOSI, -1);
     Serial.println("[CAPSUBGHZ] enter: cc_open");
     d.clear(color::Black);
     d.setText(color::Orange, color::Black, 1.0f);
@@ -943,6 +958,7 @@ class CapSubGhzModule : public Module {
   // ---- Modes ----
   Tick modeLoop(Context& ctx) {
     using namespace subghz;
+    if (!cc_opened && !cc_open()) { toMenu(); return Tick::CONTINUE; }
     switch (mode_) {
       case 1:  return modeRead(ctx);
       case 2:  return modeReadRaw(ctx);
