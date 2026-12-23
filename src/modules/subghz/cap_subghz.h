@@ -76,12 +76,15 @@ static int CC_GDO0 = 15, CC_RFSW0 = 13;
 // Evil extension "rfsw" for the Cap RF switch). Only keys present in the file move;
 // everything else stays at the Cardputer-ADV default, so stock boards are unchanged.
 static void cc_load_pins() {
+  CC_SCLK = 40; CC_MISO = 39; CC_MOSI = 14;
+  CC_CS = 5; CC_GDO0 = 15; CC_RFSW0 = 13;
+  if (evilpins::raw().length() == 0) evilpins::reload();
   CC_SCLK  = evilpins::pin("CC1101_Pins", "sck",  CC_SCLK);
   CC_MISO  = evilpins::pin("CC1101_Pins", "miso", CC_MISO);
   CC_MOSI  = evilpins::pin("CC1101_Pins", "mosi", CC_MOSI);
   CC_CS    = evilpins::pin("CC1101_Pins", "cs",   CC_CS);
-  CC_GDO0  = evilpins::pin("CC1101_Pins", "io0",  CC_GDO0);   // Bruce io0 == CC1101 GDO0
-  CC_RFSW0 = evilpins::pin("CC1101_Pins", "rfsw", CC_RFSW0);  // Evil ext: Cap RF switch
+  CC_GDO0  = evilpins::pinAlias("CC1101_Pins", "io0", "gdo0", CC_GDO0);   // accept io0 or gdo0
+  CC_RFSW0 = evilpins::pin("CC1101_Pins", "rfsw", CC_RFSW0);              // Cap RF switch GPIO
   Serial.printf("[CAPSUBGHZ] pins SCLK=%d MISO=%d MOSI=%d CS=%d GDO0=%d RFSW=%d\n",
                 CC_SCLK, CC_MISO, CC_MOSI, CC_CS, CC_GDO0, CC_RFSW0);
 }
@@ -108,11 +111,11 @@ static inline volatile uint32_t* cc_gdo0_clr()  { return (CC_GDO0 < 32) ? &GPIO.
 static inline uint32_t           cc_gdo0_mask() { return (CC_GDO0 < 32) ? (1UL << CC_GDO0) : (1UL << (CC_GDO0 - 32)); }
 
 // strobes
-enum { CC_SRES=0x30, CC_SRX=0x34, CC_STX=0x35, CC_SIDLE=0x36, CC_SFRX=0x3A, CC_SFTX=0x3B };
+enum { CC_SRES=0x30, CC_SRX=0x34, CC_STX=0x35, CC_SIDLE=0x36, CC_SPWD=0x39, CC_SFRX=0x3A, CC_SFTX=0x3B };
 // status regs
 enum { CC_RSSI=0x34, CC_MARCSTATE=0x35, CC_RXBYTES=0x3B, CC_VERSION=0x31 };
 // config regs
-enum { CC_IOCFG2=0x00, CC_IOCFG0=0x02, CC_FIFOTHR=0x03, CC_PKTLEN=0x06, CC_PKTCTRL1=0x07,
+enum { CC_IOCFG2=0x00, CC_IOCFG1=0x01, CC_IOCFG0=0x02, CC_FIFOTHR=0x03, CC_PKTLEN=0x06, CC_PKTCTRL1=0x07,
        CC_PKTCTRL0=0x08, CC_FSCTRL1=0x0B, CC_FREQ2=0x0D, CC_FREQ1=0x0E, CC_FREQ0=0x0F,
        CC_MDMCFG4=0x10, CC_MDMCFG3=0x11, CC_MDMCFG2=0x12, CC_MDMCFG1=0x13, CC_MDMCFG0=0x14,
        CC_DEVIATN=0x15, CC_MCSM1=0x17, CC_MCSM0=0x18, CC_FOCCFG=0x19, CC_FREND0=0x22,
@@ -156,12 +159,75 @@ static int cc_preset_idx = 0;
 static uint32_t cc_frequencies[]={300000,303875,304250,310000,315000,318000,390000,418000,433075,433420,433920,434420,434775,438900,868350,868950,915000,925000};
 static int cc_freq_idx = 10;
 
-static void cc_set_rf_switch(float f){ if(CC_RFSW0>=0) digitalWrite(CC_RFSW0, (f>=350.0f)?HIGH:LOW); }  // Hydra RF has HW mutual-exclusion, no RFSW pin -> rfsw=-1 in evilpins.conf
+// Dual-control BGS13SN8 SP3T RF switch truth table (V2 = RFSW GPIO, V1 = CC1101 GDO2 via IOCFG2):
+//   < 360 MHz   (315 MHz)       -> V2=LOW,  V1=HIGH (IOCFG2=0x6F) -> RF1 (avoids (0,0) All-OFF isolation)
+//   360..600MHz (433.92 MHz)    -> V2=HIGH, V1=LOW  (IOCFG2=0x2F) -> RF2
+//   > 600 MHz   (868 / 915 MHz) -> V2=HIGH, V1=HIGH (IOCFG2=0x6F) -> RF3
+static void cc_set_rf_switch(float f){
+  if (CC_RFSW0 < 0) return;
+  const float freq = (f > 0.0f) ? f : 433.92f;
+  const bool rfsw_hi = (freq >= 360.0f);
+  const uint8_t iocfg2 = (freq >= 360.0f && freq <= 600.0f) ? 0x2F : 0x6F;
+  digitalWrite(CC_RFSW0, rfsw_hi ? HIGH : LOW);
+  pinMode(CC_RFSW0, OUTPUT);
+  digitalWrite(CC_RFSW0, rfsw_hi ? HIGH : LOW);
+  if (CC_CS >= 0) cc_write_reg(CC_IOCFG2, iocfg2);
+}
 static void cc_set_pa(float f){ uint8_t pa=(f>800.0f)?0xC2:0xC0; const CCPreset& p=cc_presets[cc_preset_idx]; uint8_t t[8]; memcpy(t,p.pa_table,8); if(p.is_ook)t[1]=pa; else t[0]=pa; cc_write_burst(CC_PA_TABLE,t,8); }
 static void cc_apply_preset(int idx){ cc_strobe(CC_SIDLE); const CCPreset& p=cc_presets[idx]; for(int i=0;i<p.patch_count;i++) cc_write_reg(p.patches[i].addr,p.patches[i].val); cc_preset_idx=idx; cc_set_pa(cc_freq_mhz); }
 static void cc_set_frequency(float f){ cc_freq_mhz=f; cc_strobe(CC_SIDLE); uint32_t hz=(uint32_t)(f*1e6f); uint32_t w=(uint32_t)((uint64_t)hz*65536ULL/CC_FOSC); cc_write_reg(CC_FREQ2,(w>>16)&0xFF); cc_write_reg(CC_FREQ1,(w>>8)&0xFF); cc_write_reg(CC_FREQ0,w&0xFF); cc_strobe(0x33); delay(2); cc_set_rf_switch(f); cc_set_pa(f); }
-static bool cc_open(){ if(cc_opened) return true; pinMode(CC_CS,OUTPUT); pinMode(CC_GDO0,INPUT); if(CC_RFSW0>=0) pinMode(CC_RFSW0,OUTPUT); digitalWrite(CC_CS,HIGH); cc_strobe(CC_SRES); delay(10); uint8_t v=cc_read_status(CC_VERSION); Serial.printf("[CAPSUBGHZ] CC1101 ver=0x%02X %s\n", v, (v==0x00||v==0xFF)?"absent":"OK"); if(v==0x00||v==0xFF) return false; cc_apply_preset(cc_preset_idx); cc_set_frequency(cc_freq_mhz); cc_opened=true; return true; }
-static void cc_close(){ if(!cc_opened) return; cc_strobe(CC_SIDLE); digitalWrite(CC_CS,HIGH); cc_opened=false; }
+static bool cc_wait_miso_low(uint32_t timeout_us = 5000UL){
+  if (CC_MISO < 0) return true;
+  const uint32_t t0 = micros();
+  while (digitalRead(CC_MISO) != LOW) {
+    if ((uint32_t)(micros() - t0) >= timeout_us) return false;
+  }
+  return true;
+}
+// TI CC1101 SWRS061I §10.1 manual wake from SPWD + SRES with MISO-ready wait.
+static void cc_reset_wake(){
+  digitalWrite(CC_CS, HIGH); delayMicroseconds(10);
+  digitalWrite(CC_CS, LOW);  delayMicroseconds(10);
+  digitalWrite(CC_CS, HIGH); delayMicroseconds(45);
+  cc_spi->beginTransaction(SPISettings(500000, MSBFIRST, SPI_MODE0));
+  digitalWrite(CC_CS, LOW);
+  if (cc_wait_miso_low(5000UL)) {
+    cc_spi->transfer(CC_SRES);
+    cc_wait_miso_low(5000UL);
+  }
+  digitalWrite(CC_CS, HIGH);
+  cc_spi->endTransaction();
+}
+static bool cc_open(){
+  if (cc_opened) return true;
+  digitalWrite(CC_CS, HIGH); pinMode(CC_CS, OUTPUT); digitalWrite(CC_CS, HIGH);
+  pinMode(CC_GDO0, INPUT);
+  cc_reset_wake();
+  delay(5);
+  uint8_t v = cc_read_status(CC_VERSION);
+  Serial.printf("[CAPSUBGHZ] CC1101 ver=0x%02X %s\n", v, (v == 0x00 || v == 0xFF) ? "absent" : "OK");
+  if (v == 0x00 || v == 0xFF) { pinMode(CC_CS, INPUT); return false; }
+  cc_apply_preset(cc_preset_idx);
+  cc_set_frequency(cc_freq_mhz);
+  cc_opened = true;
+  return true;
+}
+static void cc_close(){
+  if (!cc_opened) return;
+  cc_strobe(CC_SIDLE);
+  cc_write_reg(CC_IOCFG0, 0x2E);  // tri-state GDO0 (silence 135.4 kHz XOSC/192 output)
+  cc_write_reg(CC_IOCFG1, 0x2E);  // tri-state GDO1
+  cc_write_reg(CC_IOCFG2, 0x2E);  // tri-state GDO2 before SPWD
+  cc_strobe(CC_SPWD);
+  digitalWrite(CC_CS, HIGH);
+  if (CC_RFSW0 >= 0) {
+    digitalWrite(CC_RFSW0, LOW);
+    pinMode(CC_RFSW0, OUTPUT);
+    digitalWrite(CC_RFSW0, LOW);
+    pinMode(CC_RFSW0, INPUT);
+  }
+  cc_opened = false;
+}
 static float cc_get_rssi(){ uint8_t r=cc_read_status(CC_RSSI); return (r>=128)?((r-256)/2.0f-74.0f):(r/2.0f-74.0f); }
 
 // ---- GDO0 edge-capture ISR (heap ring only while RX runs) ----

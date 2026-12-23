@@ -35,21 +35,50 @@ static void    wBuf(uint8_t r, const uint8_t* b, uint8_t n){ beginTx(); SPI.tran
 static void    rCmd(uint8_t cmd, uint8_t* b, uint8_t n){ beginTx(); SPI.transfer(cmd); for(uint8_t i=0;i<n;i++) b[i]=SPI.transfer(0xFF); endTx(); }
 static uint8_t strobe(uint8_t c){ beginTx(); uint8_t s=SPI.transfer(c); endTx(); return s; }
 
-inline void loadPins(){ evilpins::loadNrf24(N_SCK, N_MISO, N_MOSI, N_CSN, N_CE); }
+inline void loadPins(){
+  N_SCK = 40; N_MISO = 39; N_MOSI = 14; N_CSN = 6; N_CE = 4;
+  if (evilpins::raw().length() == 0) evilpins::reload();
+  evilpins::loadNrf24(N_SCK, N_MISO, N_MOSI, N_CSN, N_CE);
+}
+
+inline void releasePins(bool csnReturnInput){
+  if (N_CE >= 0) {
+    digitalWrite(N_CE, LOW); pinMode(N_CE, OUTPUT); digitalWrite(N_CE, LOW);
+  }
+  if (N_CSN >= 0) {
+    wReg(R_CONFIG, 0x00);
+    csn(true);
+    if (csnReturnInput) pinMode(N_CSN, INPUT);
+  }
+  if (N_CE == 4) pinMode(N_CE, INPUT);  // release GPIO4 back to Hi-Z on Cardputer-ADV
+}
 
 // Init the shared SPI bus + control pins. Returns true if an nRF24 answers
 // (write/read-back of the 2-bit SETUP_AW field). Reuses the global SPI object on
 // purpose (a second SPIClass(HSPI) starves the SD controller -- see cap_subghz).
 inline bool begin(){
   loadPins();
-  pinMode(N_CSN, OUTPUT); pinMode(N_CE, OUTPUT); csn(true); ce(false);
-  SPI.begin(N_SCK, N_MISO, N_MOSI, N_CSN);
+  if (N_CSN < 0 || N_CE < 0) return false;
+  // Isolate shared SPI peers on Cardputer-ADV: SD_CS=12 glitch-free HIGH,
+  // candidate CC1101 CS pins (G13 & G5) held HIGH via INPUT_PULLUP (0 contention).
+  if (N_SCK == 40 && N_MISO == 39 && N_MOSI == 14) {
+    if (12 != N_CSN && 12 != N_CE) { digitalWrite(12, HIGH); pinMode(12, OUTPUT); digitalWrite(12, HIGH); }
+    if (13 != N_CSN && 13 != N_CE) { pinMode(13, INPUT_PULLUP); }
+    if (5  != N_CSN && 5  != N_CE) { pinMode(5,  INPUT_PULLUP); }
+  }
+  digitalWrite(N_CSN, HIGH); pinMode(N_CSN, OUTPUT); digitalWrite(N_CSN, HIGH);
+  digitalWrite(N_CE, LOW);   pinMode(N_CE, OUTPUT);  digitalWrite(N_CE, LOW);
+  SPI.begin(N_SCK, N_MISO, N_MOSI, -1);
   delay(5);
   wReg(R_CONFIG, 0x00);                       // power down, known state
   wReg(R_SETUP_AW, 0x03); bool a = (rReg(R_SETUP_AW) == 0x03);
   wReg(R_SETUP_AW, 0x02); bool b = (rReg(R_SETUP_AW) == 0x02);
   wReg(R_SETUP_AW, 0x03);
-  return a && b;
+  if (!(a && b)) {
+    releasePins(/*csnReturnInput=*/true);     // release G4 & G6 back to INPUT when absent
+    return false;
+  }
+  return true;
 }
 
 // RX, CRC off, no auto-ack, wide RX bandwidth -> ready for per-channel RPD scanning.
@@ -77,6 +106,6 @@ inline bool rpd(uint8_t ch, uint16_t dwellUs = 160){
   return (rReg(R_RPD) & 0x01);
 }
 
-inline void powerDown(){ ce(false); wReg(R_CONFIG, 0x00); }
+inline void powerDown(){ releasePins(/*csnReturnInput=*/false); }
 
 }  // namespace nrf24

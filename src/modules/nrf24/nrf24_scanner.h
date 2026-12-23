@@ -44,7 +44,7 @@ public:
     return Tick::CONTINUE;
   }
 
-  void exit(Context& ctx) override { (void)ctx; nrf24::powerDown(); }
+  void exit(Context& ctx) override { (void)ctx; if (present_) nrf24::powerDown(); }
 
 private:
   static const int NCH = 80;   // nRF ch 0..79 = 2400..2479 MHz
