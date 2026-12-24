@@ -168,6 +168,10 @@ class SettingsModule : public Module {
     // reset). Default 0 = active-LOW (pin wired straight to C5 EN, current/default wiring)
     // so stock boards are unchanged; enabling it makes "released" drive the gate LOW.
     {"C5 reset active-HIGH",      TOGGLE,     "c5_rst_hi",         0,   0, 1,   1,  nullptr},
+    // Dual-radio assist: ON = Wardriving (and the WiFi-list C5 scan merge) ingest the wired C5's 5GHz
+    // AP stream over UART2 and log it into the SAME CSV/netStore as the host 2.4GHz scan. Needs a C5 on
+    // the C5 UART pins above. OFF (default) = host 2.4GHz only; nothing opens the C5 UART. cfg c5_uart_ward.
+    {"C5 5GHz Wardriving",        TOGGLE,     "c5_uart_ward",      0,   0, 1,   1,  nullptr},
   };
   static int itemCount() { return (int)(sizeof(kItems) / sizeof(kItems[0])); }
 
