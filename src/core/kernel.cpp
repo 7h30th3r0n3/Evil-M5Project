@@ -1930,7 +1930,7 @@ void Kernel::runModule(int index, const char* launchArg) {
   // direct, no OOM). Enabling it here just arms that lazy path; it costs nothing when the
   // canvas can't fit. (The earlier menu-time heap prediction wrongly refused radio modules
   // like IMSI whose worst-case budget never actually coexists with the canvas.)
-  d.setAutoBuffer(true);
+  d.setAutoBuffer(!m.needsNetHeap());   // TLS modules render direct: keep the big contiguous block for the mbedTLS handshake
   if (!m.enter(ctx)) {
     s_bcMagic = 0;
     d.setAutoBuffer(true);   // re-enable flicker-free menu after a heavy module's failed enter()

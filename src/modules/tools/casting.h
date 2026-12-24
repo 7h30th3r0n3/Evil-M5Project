@@ -48,6 +48,7 @@ namespace evil {
 class CastingModule : public Module {
  public:
   const char* name() const override { return "Casting Chrome"; }
+  bool        needsNetHeap() const override { return true; }   // YouTube Lounge HTTPS: free heap for the TLS handshake
   uint32_t    caps() const override { return CAP_WIFI | CAP_SD; }
   uint16_t    heapBudgetK() const override { return 16; }
 

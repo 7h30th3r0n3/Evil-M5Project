@@ -22,6 +22,7 @@ namespace evil {
 class LlmChatModule : public Module {
  public:
   const char* name() const override { return "LLM Chat Stream"; }
+  bool        needsNetHeap() const override { return true; }   // blocking HTTPS stream: free heap for the TLS handshake
   uint32_t    caps() const override { return CAP_WIFI | CAP_SD; }
   uint16_t    heapBudgetK() const override { return 24; }
 

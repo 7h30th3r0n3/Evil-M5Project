@@ -24,6 +24,7 @@ namespace evil {
 class SdCardDlModule : public Module {
  public:
   const char* name() const override { return "Download /evil Files"; }
+  bool        needsNetHeap() const override { return true; }   // persistent HTTPS: free heap for the TLS handshake
   bool menuHidden() const override { return true; }   // reached only from Settings -> "Download /evil (WiFi)"
   uint32_t caps() const override { return CAP_WIFI | CAP_SD; }
   uint16_t heapBudgetK() const override { return 48; }   // persistent WiFiClientSecure TLS needs ~40K

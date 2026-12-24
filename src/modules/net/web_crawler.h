@@ -131,6 +131,7 @@ inline bool httpGet(Url& url, int& lastCode, Context& ctx) {
 class WebCrawlerModule : public Module {
  public:
   const char* name() const override { return "Web Crawler"; }
+  bool        needsNetHeap() const override { return true; }   // blocking HTTPS: free heap for the TLS handshake
   uint32_t    caps() const override { return CAP_WIFI | CAP_SD; }
   uint16_t    heapBudgetK() const override { return 24; }
 

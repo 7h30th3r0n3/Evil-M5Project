@@ -60,6 +60,12 @@ class Module {
   virtual const char* name() const = 0;
   virtual uint32_t    caps() const { return CAP_NONE; }
   virtual uint16_t    heapBudgetK() const { return 8; }  // peak KB estimate
+  // Blocking TLS modules: the mbedTLS handshake needs a big contiguous block (~two 16K
+  // record buffers). The full-screen 8bpp render canvas (~32K on Cardputer) grabs exactly
+  // that block, so on a PSRAM-less board the handshake OOMs (https GET returns -1). Modules
+  // that do blocking HTTPS return true so the kernel renders them direct and leaves the heap
+  // for TLS. No effect on PSRAM boards (canvas lives in PSRAM).
+  virtual bool        needsNetHeap() const { return false; }
   // Runnable but NOT listed in the main menu: reachable only by name-launch (e.g. a Settings action).
   // The kernel appends such modules after the visible menu count so launches still find them.
   virtual bool        menuHidden() const { return false; }

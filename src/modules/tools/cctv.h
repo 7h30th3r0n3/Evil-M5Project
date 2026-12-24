@@ -253,6 +253,7 @@ static void mjDnsTask(void* arg) {
 class CctvToolkitModule : public Module {
  public:
   const char* name() const override { return "CCTV Toolkit"; }
+  bool        needsNetHeap() const override { return true; }   // HTTPS camera probes: free heap for the TLS handshake (MJPEG frames draw direct anyway)
   uint32_t    caps() const override { return CAP_WIFI | CAP_SD; }
   uint16_t    heapBudgetK() const override { return 18; }
 
