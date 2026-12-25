@@ -27,6 +27,7 @@
 #include "../../core/layout.h"
 #include "../../core/wifi_bands.h"   // dual-band hop plan (5GHz on EVIL_DUALBAND / C5 Mini)
 #include "gps_core.h"
+#include "../../core/c5_uart.h"
 
 namespace evil {
 namespace wd {
@@ -215,13 +216,14 @@ class WardrivingModule : public Module {
     // (GPS owns UART1) and merge it into THIS session's CSV/stats. Flag off -> c5ser_ never opens and
     // nothing below the sniffer path changes. Pins from c5_rx/c5_tx cfg or board pins.
     c5on_ = false;
+    c5pins_ = {-1, -1};
     if (storage().cfgInt("c5_uart_ward", 0)) {
-      int rx = storage().cfgInt("c5_rx", board().pins.c5_rx);
-      int tx = storage().cfgInt("c5_tx", board().pins.c5_tx);
-      if (rx >= 0) { c5ser_.setRxBufferSize(4096); c5ser_.begin(115200, SERIAL_8N1, rx, (tx >= 0 ? tx : -1)); c5pos_ = 0; c5on_ = true;
+      if (c5uart::openDualRadio(c5ser_, &c5pins_, /*useCache=*/false)) {
+        c5pos_ = 0; c5on_ = true;
         // Kick the wired C5 into dual-band wardriving so it streams WARD AP lines regardless of its
-        // prior state (the ESP32C5 Serial module may have left it STOPPED). All idempotent on the slave.
-        delay(60); c5ser_.print("WARD ON\n"); delay(20); c5ser_.print("BAND ALL\n"); delay(20); c5ser_.print("START\n"); }
+        // prior state. All idempotent on both companion and stock slave_unified_C5 firmware.
+        c5uart::startWardStream(c5ser_);
+      }
     }
     // NO double-buffer here: a 32K canvas grabbed before WiFi takes the contiguous block
     // the promiscuous sniffer needs on this PSRAM-less heap -> the sniffer captured nothing
@@ -398,7 +400,7 @@ class WardrivingModule : public Module {
     wd::g_wdRunning = false;   // V1 wdstat: mark stopped (final uniq/total stay readable)
     esp_wifi_set_promiscuous(false); esp_wifi_set_promiscuous_rx_cb(nullptr);
     if (out_) { out_.flush(); out_.close(); }
-    if (c5on_) { c5ser_.end(); c5on_ = false; }   // dual-radio: release UART2
+    if (c5on_) { c5uart::closeQuiet(c5ser_, c5pins_, c5uart::currentBoardDesc().isCardputerAdv, /*sendStop=*/false); c5on_ = false; }   // dual-radio: release UART2
     gps_.end();
     freeAll();
     gpsx::geoFree(geo_);
@@ -772,6 +774,7 @@ class WardrivingModule : public Module {
 
   gpsx::GpsCore gps_;
   HardwareSerial c5ser_{2};         // dual-radio opt-in: wired C5 5GHz stream on UART2 (GPS owns UART1)
+  c5uart::PinPair c5pins_{-1, -1};
   bool     c5on_ = false;
   char     c5line_[200];
   uint16_t c5pos_ = 0;
