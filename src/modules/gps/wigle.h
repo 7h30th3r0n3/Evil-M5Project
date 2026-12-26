@@ -322,7 +322,9 @@ class WigleModule : public Module {
     // Gate on the LARGEST free block (not total free) so we only attempt when the 16KB alloc can
     // actually succeed, and give an actionable message (reboot gives the most contiguous heap).
     uint32_t blk = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-    if (ESP.getFreeHeap() < 62000 || blk < 20000) {
+    // ESP32-S3 without PSRAM (Cardputer/ADV): the old "free < 62000" gate (tuned on classic ESP32) refused every
+    // upload. Only the contiguous-block check matters for the 16KB mbedTLS buffer; connect() fails cleanly otherwise.
+    if (blk < 20000) {
       up.close();
       outMsg = "Heap insuffisant (" + String(ESP.getFreeHeap() / 1024) + "k, bloc " + String(blk / 1024) + "k) - reboot puis upload direct";
       return -11;
