@@ -537,6 +537,35 @@ static constexpr uint8_t FELICA_LITES_ADDRS[FELICA_LITES_MAX_BLOCKS] = {
   0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
   0x80, 0x82, 0x83, 0x84, 0x85, 0x86, 0x88, 0x90, 0x92
 };
+// Flipper Zero FelicaFileSystem 28-block slot order (matches flipperzero-firmware felica.h).
+static constexpr int FELICA_FLIPPER_BLOCKS = 28;
+static constexpr uint8_t FELICA_FLIPPER_ADDRS[FELICA_FLIPPER_BLOCKS] = {
+  0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+  0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
+  0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
+  0x90, 0x91, 0x92, 0xA0
+};
+// Human-readable IC name from PMm[1] (IC Type), matching Flipper Zero's felica_get_ic_name().
+inline const char* felicaIcTypeName(const uint8_t pmm[8]) {
+  switch (pmm[1]) {
+    case 0xF0: return "FeliCa Lite RC-S965";
+    case 0xF1: return "FeliCa Lite-S RC-S966";
+    case 0xF2: return "FeliCa Link RC-S967, Lite-S Mode or Lite-S HT Mode";
+    case 0xE0: return "FeliCa Plug RC-S926, NFC Dynamic Tag";
+    case 0xE1: return "FeliCa Link RC-S967, Plug Mode";
+    case 0x0B: return "FeliCa Standard RC-S9X4, Japan Transit IC";
+    case 0x0C: return "FeliCa Standard RC-S954";
+    case 0x0D: return "FeliCa Standard RC-S960";
+    case 0x20: return "FeliCa Standard RC-S962";
+    case 0x31: return "FeliCa Standard RC-S104, Japan Transit IC";
+    case 0x32: return "FeliCa Standard RC-SA00/1";
+    case 0x36: return "FeliCa Standard RC-SA04/1, Japan Transit IC";
+    default:
+      if (pmm[1] >= 0x10 && pmm[1] <= 0x1F) return "FeliCa Mobile IC";
+      if (pmm[1] <= 0x48 || pmm[1] == 0xA2) return "FeliCa Standard";
+      return "FeliCa";
+  }
+}
 // Standard FeliCa CRC-16/CCITT (poly 0x1021, init 0x0000, MSB-first).
 inline uint16_t felica_crc16(const uint8_t* data, int len) {
   uint16_t crc = 0x0000;
@@ -862,6 +891,80 @@ inline String flipperNfc(const CardInfo& c, bool isClassic, const uint8_t* data,
     snprintf(l, sizeof l, isClassic ? "Block %d:" : "Page %d:", r); s += l;
     for (int b = 0; b < rowBytes; b++) { char h[4]; snprintf(h, 4, " %02X", data[r * rowBytes + b]); s += h; }
     s += "\n";
+  }
+  return s;
+}
+
+// Flipper Zero .nfc serializer for FeliCa (Version 4 unified header).
+// Lite/Lite-S uses Data format version 1 (28 slots, 18 bytes each: SF1 SF2 + 16 data bytes)
+// so it loads on all Flipper firmware versions (1.0, release, and dev).
+inline String flipperFelicaNfc(const uint8_t idm[8], const uint8_t pmm[8], uint16_t sc,
+                               const FelicaBlock* blocks, int nblocks) {
+  int validRead = 0;
+  if (blocks && nblocks > 0) {
+    for (int i = 0; i < FELICA_FLIPPER_BLOCKS; i++) {
+      uint8_t addr = FELICA_FLIPPER_ADDRS[i];
+      for (int k = 0; k < nblocks; k++) {
+        if (blocks[k].valid && blocks[k].addr == addr) { validRead++; break; }
+      }
+    }
+  }
+  bool isLite = (pmm[1] == 0xF0 || pmm[1] == 0xF1 || pmm[1] == 0xF2 || validRead > 0);
+
+  String s;
+  s.reserve(2400);
+  s += "Filetype: Flipper NFC device\n";
+  s += "Version: 4\n";
+  s += "Device type: FeliCa\n";
+  char line[80];
+  snprintf(line, sizeof(line), "UID: %02X %02X %02X %02X %02X %02X %02X %02X\n",
+           idm[0], idm[1], idm[2], idm[3], idm[4], idm[5], idm[6], idm[7]);
+  s += line;
+  s += "# FeliCa specific data\n";
+  snprintf(line, sizeof(line), "Data format version: %d\n", isLite ? 1 : 2);
+  s += line;
+  snprintf(line, sizeof(line), "Manufacture id: %02X %02X %02X %02X %02X %02X %02X %02X\n",
+           idm[0], idm[1], idm[2], idm[3], idm[4], idm[5], idm[6], idm[7]);
+  s += line;
+  snprintf(line, sizeof(line), "Manufacture parameter: %02X %02X %02X %02X %02X %02X %02X %02X\n",
+           pmm[0], pmm[1], pmm[2], pmm[3], pmm[4], pmm[5], pmm[6], pmm[7]);
+  s += line;
+  s += "IC Type: ";
+  s += felicaIcTypeName(pmm);
+  s += "\n\n";
+
+  if (isLite) {
+    s += "# Felica Lite specific data\n";
+    snprintf(line, sizeof(line), "Blocks total: %d\nBlocks read: %d\n", FELICA_FLIPPER_BLOCKS, validRead);
+    s += line;
+    for (int i = 0; i < FELICA_FLIPPER_BLOCKS; i++) {
+      uint8_t addr = FELICA_FLIPPER_ADDRS[i];
+      const FelicaBlock* found = nullptr;
+      if (blocks && nblocks > 0) {
+        for (int k = 0; k < nblocks; k++) {
+          if (blocks[k].valid && blocks[k].addr == addr) { found = &blocks[k]; break; }
+        }
+      }
+      if (found) {
+        char bl[80];
+        int p = snprintf(bl, sizeof(bl), "Block %d: 00 00", i);
+        for (int j = 0; j < 16; j++) p += snprintf(bl + p, sizeof(bl) - p, " %02X", found->data[j]);
+        s += bl;
+        s += "\n";
+      } else {
+        // Mark unread or write-only blocks (such as CK 0x87 and dynamic MAC blocks) with SF1=01 SF2=A8.
+        snprintf(line, sizeof(line), "Block %d: 01 A8 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n", i);
+        s += line;
+      }
+    }
+  } else {
+    s += "# Felica Standard specific data\n";
+    snprintf(line, sizeof(line), "System found: %d\n", sc ? 1 : 0);
+    s += line;
+    if (sc) {
+      snprintf(line, sizeof(line), "\nSystem 00: %04X\nArea found: 0\nService found: 0\nPublic blocks read: 0\n", sc);
+      s += line;
+    }
   }
   return s;
 }
@@ -1560,16 +1663,24 @@ inline void emul_stop() {
 
 // ---- ST25R3916 FeliCa (NFC-F) passive-target emulation helpers ----
 inline void emul_write_ptf_mem(const uint8_t* buf, int len) {
+#if defined(BOARD_PAPERMONO)
+  bus_w(NFC_PT_F_LOAD, buf, len);
+#else
   sel();
   SPI.transfer(NFC_PT_F_LOAD);                    // 0xA8 = load PT memory F-config
   for (int i = 0; i < len; i++) SPI.transfer(buf[i]);
   desel();
+#endif
 }
 inline void emul_write_pt_tsn(const uint8_t* buf, int len) {
+#if defined(BOARD_PAPERMONO)
+  bus_w(NFC_PT_TSN_LOAD, buf, len);
+#else
   sel();
   SPI.transfer(NFC_PT_TSN_LOAD);                  // 0xAC = load PT memory TSN random table
   for (int i = 0; i < len; i++) SPI.transfer(buf[i]);
   desel();
+#endif
 }
 // Enter ST25R3916 NFC-F (FeliCa 212 kbps) passive target mode.
 // Hardware automatically answers SENSF_REQ (polling) using PT memory F-config.
@@ -3933,6 +4044,7 @@ class CapNfcModule : public Module {
         state_ = READ; readPollDiv_ = 0; dirty_ = true;
         return Tick::CONTINUE;
       }
+      if (ctx.key == 'f' || ctx.key == 'F' || ctx.nav == Nav::DOWN) { exportFlipperFelica(ctx); return Tick::CONTINUE; }
       return Tick::CONTINUE;
     }
     if (state_ == SAVED)  return modeSaved(ctx);
@@ -5803,56 +5915,85 @@ class CapNfcModule : public Module {
     String info_lines[20]; int info_count = 0;
     String block_lines[80]; int block_count = 0;
     uint8_t emu_uid[10]; int emu_len = 0;
-    uint8_t emu_idm[8] = {0}, emu_pmm[8] = {0}; uint16_t emu_sc = 0; bool has_felica = false;
-    FelicaBlock emu_fblks[FELICA_LITES_MAX_BLOCKS] = {}; int emu_fnblks = 0;
+    uint8_t emu_idm[8] = {0}, emu_pmm[8] = {0}; uint16_t emu_sc = 0;
+    bool has_felica = false, is_flipper_felica = false;
+    FelicaBlock emu_fblks[FELICA_FLIPPER_BLOCKS] = {}; int emu_fnblks = 0;
+    // Parse space-separated hex byte pairs, stopping cleanly at any non-hex character.
+    auto parseHex = [](const String& s, uint8_t* out, int maxBytes) -> int {
+      int pos = 0, cnt = 0, len = (int)s.length();
+      while (pos < len && cnt < maxBytes) {
+        while (pos < len && (s[pos] == ' ' || s[pos] == '\t')) pos++;
+        if (pos + 1 >= len) break;
+        int hi = fnfc_hexval(s[pos]);
+        int lo = (hi >= 0) ? fnfc_hexval(s[pos + 1]) : -1;
+        if (hi < 0 || lo < 0) break;
+        out[cnt++] = (uint8_t)((hi << 4) | lo);
+        pos += 2;
+      }
+      return cnt;
+    };
     {
       fs::File f = storage().open(path.c_str(), "r", false);
       if (f) {
         while (f.available()) {
           String line = f.readStringUntil('\n'); line.trim();
           if (line.startsWith("Block ") && block_count < 80) block_lines[block_count++] = line;
-          else if (line.length() > 0 && info_count < 20) info_lines[info_count++] = line;
-          if (line.startsWith("UID:") && emu_len == 0) {
-            String us = line.substring(4); us.trim(); int pos = 0;
-            while (pos < (int)us.length() && emu_len < 10) {
-              while (pos < (int)us.length() && us[pos] == ' ') pos++;
-              if (pos + 1 < (int)us.length()) { emu_uid[emu_len++] = (uint8_t)strtol(us.substring(pos, pos + 2).c_str(), NULL, 16); pos += 2; }
-              else break;
-            }
+          else if (line.length() > 0 && line[0] != '#' && info_count < 20) info_lines[info_count++] = line;
+          if (line.startsWith("Device type:")) {
+            String dt = line.substring(12); dt.trim();
+            if (dt.equalsIgnoreCase("FeliCa")) is_flipper_felica = true;
+          } else if (line.startsWith("UID:") && emu_len == 0) {
+            emu_len = parseHex(line.substring(4), emu_uid, 10);
           } else if (line.startsWith("IDm:") && !has_felica) {
-            String us = line.substring(4); us.trim(); int pos = 0, cnt = 0;
-            while (pos < (int)us.length() && cnt < 8) {
-              while (pos < (int)us.length() && us[pos] == ' ') pos++;
-              if (pos + 1 < (int)us.length()) { emu_idm[cnt++] = (uint8_t)strtol(us.substring(pos, pos + 2).c_str(), NULL, 16); pos += 2; }
-              else break;
-            }
-            if (cnt == 8) has_felica = true;
+            if (parseHex(line.substring(4), emu_idm, 8) == 8) has_felica = true;
+          } else if (line.startsWith("Manufacture id:") && !has_felica) {
+            if (parseHex(line.substring(15), emu_idm, 8) == 8) { has_felica = true; is_flipper_felica = true; }
           } else if (line.startsWith("PMm:")) {
-            String us = line.substring(4); us.trim(); int pos = 0, cnt = 0;
-            while (pos < (int)us.length() && cnt < 8) {
-              while (pos < (int)us.length() && us[pos] == ' ') pos++;
-              if (pos + 1 < (int)us.length()) { emu_pmm[cnt++] = (uint8_t)strtol(us.substring(pos, pos + 2).c_str(), NULL, 16); pos += 2; }
-              else break;
-            }
+            parseHex(line.substring(4), emu_pmm, 8);
+          } else if (line.startsWith("Manufacture parameter:")) {
+            parseHex(line.substring(22), emu_pmm, 8);
           } else if (line.startsWith("System Code:")) {
             String us = line.substring(12); us.trim();
             if (us.length() > 0 && !us.equalsIgnoreCase("none")) emu_sc = (uint16_t)strtol(us.c_str(), NULL, 16);
-          } else if (has_felica && line.startsWith("Block ") && emu_fnblks < FELICA_LITES_MAX_BLOCKS) {
+          } else if (is_flipper_felica && emu_sc == 0 && line.startsWith("System 00:")) {
+            String us = line.substring(10); us.trim();
+            if (us.length() >= 4) emu_sc = (uint16_t)strtol(us.substring(0, 4).c_str(), NULL, 16);
+          } else if (has_felica && line.startsWith("Block ") && emu_fnblks < FELICA_FLIPPER_BLOCKS) {
             int colon = line.indexOf(':');
             if (colon > 6) {
-              uint8_t addr = (uint8_t)strtol(line.substring(6, colon).c_str(), NULL, 16);
+              String idxStr = line.substring(6, colon);
               String ds = line.substring(colon + 1); ds.trim();
-              uint8_t data[16] = {0}; int pos = 0, cnt = 0;
-              while (pos < (int)ds.length() && cnt < 16) {
-                while (pos < (int)ds.length() && ds[pos] == ' ') pos++;
-                if (pos + 1 < (int)ds.length()) { data[cnt++] = (uint8_t)strtol(ds.substring(pos, pos + 2).c_str(), NULL, 16); pos += 2; }
-                else break;
-              }
-              if (cnt == 16) {
-                emu_fblks[emu_fnblks].addr = addr;
-                emu_fblks[emu_fnblks].valid = true;
-                memcpy(emu_fblks[emu_fnblks].data, data, 16);
-                emu_fnblks++;
+              if (is_flipper_felica) {
+                // Flipper FeliCa Lite .nfc: decimal slot index 0..27 with 18 bytes (SF1 SF2 + 16 data bytes).
+                bool allDigits = idxStr.length() > 0;
+                for (int i = 0; i < (int)idxStr.length(); i++) {
+                  if (idxStr[i] < '0' || idxStr[i] > '9') { allDigits = false; break; }
+                }
+                if (allDigits) {
+                  int idx = idxStr.toInt();
+                  uint8_t raw[18] = {0};
+                  int cnt = parseHex(ds, raw, 18);
+                  if (idx >= 0 && idx < FELICA_FLIPPER_BLOCKS && cnt == 18 && raw[0] == 0x00 && raw[1] == 0x00) {
+                    uint8_t addr = FELICA_FLIPPER_ADDRS[idx];
+                    emu_fblks[emu_fnblks].addr = addr;
+                    emu_fblks[emu_fnblks].valid = true;
+                    memcpy(emu_fblks[emu_fnblks].data, raw + 2, 16);
+                    emu_fnblks++;
+                    if (addr == 0x85 && emu_sc == 0) {
+                      emu_sc = (uint16_t)(((uint16_t)raw[2] << 8) | raw[3]);
+                    }
+                  }
+                }
+              } else {
+                // Evil-M5Project .txt format: hex block address with 16 data bytes.
+                uint8_t addr = (uint8_t)strtol(idxStr.c_str(), NULL, 16);
+                uint8_t data[16] = {0};
+                if (parseHex(ds, data, 16) == 16) {
+                  emu_fblks[emu_fnblks].addr = addr;
+                  emu_fblks[emu_fnblks].valid = true;
+                  memcpy(emu_fblks[emu_fnblks].data, data, 16);
+                  emu_fnblks++;
+                }
               }
             }
           }
@@ -5860,6 +6001,7 @@ class CapNfcModule : public Module {
         f.close();
       }
     }
+    if (is_flipper_felica && !has_felica && emu_len == 8) { memcpy(emu_idm, emu_uid, 8); has_felica = true; }
     String fn = path.substring(path.lastIndexOf('/') + 1);
     String hdr = fn.length() > 30 ? fn.substring(0, 30) : fn;
     bool show_blocks = false; int blk_scroll = 0, info_scroll = 0;
@@ -6161,8 +6303,8 @@ class CapNfcModule : public Module {
     d.setText(color::White, color::Black, lay::body(d));
     d.text(lay::px(d, 10), lay::px(d, 60), felicaTypeName(felicaSc_));
     d.setText(color::Cyan, color::Black, lay::body(d));
-    d.text(lay::px(d, 10), lay::px(d, 78), "ENTER=Save  E=Emulate");
-    d.text(lay::px(d, 10), lay::px(d, 91), "BACK=Rescan");
+    d.text(lay::px(d, 10), lay::px(d, 78), "ENTER=Save  F=.nfc(Flipper)");
+    d.text(lay::px(d, 10), lay::px(d, 91), "E = Emulate  BACK = Rescan");
     d.fillRect(0, H - lay::px(d, 14), W, lay::px(d, 14), 0x0841);
     d.setText(0x5AEB, 0x0841, lay::body(d));
     d.text(lay::px(d, 4), H - lay::px(d, 12), "NFC-F (JIS 6319-4) 212k");
@@ -6426,6 +6568,36 @@ class CapNfcModule : public Module {
     d.flush();
     delay(1500);
     state_ = READ; readPollDiv_ = 0; dirty_ = true;
+  }
+
+  // F=.nfc(Flipper) export for a detected FeliCa card: write to /evil/nfc/felica_<IDm>.nfc,
+  // show the result for 1.5 s, and stay on the FeliCa analysis screen.
+  void exportFlipperFelica(Context& ctx) {
+    using namespace nfc_hat;
+    Display& d = view_.over(ctx.display);
+    cmd(NFC_CMD_STOP_ALL);   // release the RF field before touching shared-SPI SD
+    char path[64];
+    snprintf(path, sizeof path, "/evil/nfc/felica_%02X%02X%02X%02X%02X%02X%02X%02X.nfc",
+             felicaIdm_[0], felicaIdm_[1], felicaIdm_[2], felicaIdm_[3],
+             felicaIdm_[4], felicaIdm_[5], felicaIdm_[6], felicaIdm_[7]);
+    String s = flipperFelicaNfc(felicaIdm_, felicaPmm_, felicaSc_, felicaBlocks_, FELICA_LITES_MAX_BLOCKS);
+    bool ok = storage().writeText(path, s);
+    d.clear(color::Black);
+    d.setText(ok ? color::Green : color::Red, color::Black, 1.0f);
+    d.text(10, 45, ok ? "Saved .nfc (Flipper)" : ".nfc export failed");
+    if (ok) {
+      d.setText(color::Cyan, color::Black, 1.0f);
+      d.text(10, 62, path);
+      if (felicaBlocksOk_ > 0) {
+        char bl[32];
+        snprintf(bl, sizeof(bl), "%d/%d blocks", felicaBlocksOk_, FELICA_FLIPPER_BLOCKS);
+        d.setText(color::Green, color::Black, 1.0f);
+        d.text(10, 78, bl);
+      }
+    }
+    d.flush();
+    delay(1500);
+    dirty_ = true;   // stay on FOUND_FELICA screen (matches exportFlipperFound)
   }
 
   // Emulate a FeliCa (NFC-F) tag in ST25R3916 passive-target mode for up to 120 s.
