@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 # Usage: tools/build.sh [board] [--upload /dev/ttyACMx] [--out DIR]
 set -e
+# GNU cp (Linux) has --preserve=timestamps; BSD/macOS cp does not. On Linux the
+# probe succeeds and the exact GNU invocation is used, so behaviour is unchanged.
+if cp --preserve=timestamps --version >/dev/null 2>&1; then
+  cp_ts() { command cp --preserve=timestamps "$@"; }
+else
+  # BSD/macOS: -P keeps mtime/atime (plus mode, ACLs, xattrs) without ownership.
+  cp_ts() { command cp -P "$@"; }
+fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BOARD="${1:-cardputer}"; shift || true
 PORT=""; OUTDIR=""
@@ -40,6 +48,14 @@ case "$BOARD" in
     # (SOC_USB_OTG_SUPPORTED). ARDUINO_USB_CDC_ON_BOOT=1 so Serial = the native USB-CDC.
     FQBN="m5stack:esp32:m5stack_cores3:PartitionScheme=custom,PSRAM=enabled"
     BOARDDEF="-DBOARD_CORES3 -DEVIL_HAS_LFS -DEVIL_GPS_BAUD=9600"
+    ;;
+  stickc)
+    # M5StickC (2020, the original): ESP32-PICO-D4, 4MB flash, NO PSRAM, NO SD, NO buzzer.
+    # 2 buttons only (BtnA=G37, BtnB=G39; no UP -> DOWN wraps for UP, handled in board_core2.cpp).
+    # IR TX=G9 active-low. Same 4MB/EVIL_LITE constraints as the StickC-Plus v1.1: BLE off (IRAM),
+    # HAT-heavy modules dropped (no HAT bus usage anyway).
+    FQBN="m5stack:esp32:m5stack_stickc:FlashSize=4M,PartitionScheme=custom"
+    BOARDDEF="-DBOARD_STICKC -DEVIL_BLE_DISABLED -DEVIL_LITE -DEVIL_HAS_LFS -DEVIL_GPS_BAUD=9600"
     ;;
   stickc_plus)
     # M5StickC-Plus (v1.1): classic ESP32-PICO-D4, 135x240 -> 240x135 landscape. Buttons SEL=37/
@@ -345,11 +361,11 @@ case "$BOARD" in generic-awok-c5-*) LIT="-DARDUINO_USB_CDC_ON_BOOT=0 $BOARDDEF";
 if [ -n "$EVIL_SKETCH_DIR" ]; then B="$EVIL_SKETCH_DIR/EvilV2"; else B="$(mktemp -d)/EvilV2"; fi
 mkdir -p "$B/src"
 INO=$(ls "$ROOT"/*.ino | head -1)
-cp --preserve=timestamps "$INO" "$B/EvilV2.ino"
-[ -d "$ROOT/src" ] && cp -r --preserve=timestamps "$ROOT/src/." "$B/src/"
+cp_ts "$INO" "$B/EvilV2.ino"
+[ -d "$ROOT/src" ] && cp_ts -r "$ROOT/src/." "$B/src/"
 # The generic-cardputer HW-test target reuses the boards/generic sources.
-BOARDDIR="$BOARD"; case "$BOARD" in generic-*) BOARDDIR="generic";; cores3|stickc_plus|stickc_plus2|sticks3|corefire|tab5) BOARDDIR="core2";; esac
-[ -d "$ROOT/boards/$BOARDDIR" ] && { mkdir -p "$B/src/board"; cp -r --preserve=timestamps "$ROOT/boards/$BOARDDIR/." "$B/src/board/"; }
+BOARDDIR="$BOARD"; case "$BOARD" in generic-*) BOARDDIR="generic";; cores3|stickc|stickc_plus|stickc_plus2|sticks3|corefire|tab5) BOARDDIR="core2";; esac
+[ -d "$ROOT/boards/$BOARDDIR" ] && { mkdir -p "$B/src/board"; cp_ts -r "$ROOT/boards/$BOARDDIR/." "$B/src/board/"; }
 # Partition table. Default is the 8MB layout (Cardputer/Core2: 4MB app). The CYD
 # (and other 4MB-flash boards) need a table that fits 4MB, or the bootloader rejects
 # it ("partition ... exceeds flash chip size") and loops -> black screen.
@@ -399,9 +415,10 @@ spiffs,   data, spiffs,  0x610000, 0x9E0000,
 coredump, data, coredump,0xFF0000, 0x10000,
 CSV
     ;;
-  stickc_plus)
-    # StickC-Plus v1.1 = 4MB flash, NO SD -> needs a LittleFS ("spiffs"-labelled) partition for
-    # the /evil tree. App is ~3.2MB (BLE off); give it 3.25MB, LittleFS 640KB, coredump 64KB.
+  stickc|stickc_plus)
+    # StickC (2020) / StickC-Plus v1.1 = 4MB flash, NO SD -> needs a LittleFS ("spiffs"-labelled)
+    # partition for the /evil tree. App is ~3.2MB (BLE off); give it 3.25MB, LittleFS 640KB,
+    # coredump 64KB. Identical 4MB layout for both boards.
     cat > "$B/partitions.csv" <<CSV
 nvs,      data, nvs,     0x9000,   0x5000,
 otadata,  data, ota,     0xe000,   0x2000,
