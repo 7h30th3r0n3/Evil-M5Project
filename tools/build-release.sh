@@ -31,6 +31,7 @@ generic-awok-c5-mini:awok-c5-mini
 generic-awok-c5-touch:awok-c5-touch
 tab5:tab5
 papermono:papermono
+corep4x:corep4x
 "
 
 ok=""; fail=""

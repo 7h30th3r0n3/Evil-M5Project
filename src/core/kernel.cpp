@@ -18,6 +18,7 @@
 #include "dothething.h"
 #include "../registry.h"
 #include "module_help.h"   // per-module 'I' help notes (flash, 0 RAM)
+#include "c6_update.h"      // Tab5/CoreP4X: first-boot ESP32-C6 slave auto-flash
 // Headless serial consoles reuse the real module code paths:
 //   - SMB : smb2v::Smb2 client + smb2v::smbEnumShares (fully autonomous raw TCP).
 //   - drone: drone_detail:: ODID parser + WiFi promiscuous / BLE scan helpers.
@@ -473,6 +474,9 @@ void Kernel::begin() {
   // black-screen wait instead of happening under the splash text as in V1.)
   bootSplash(*board().display, sd);        // image + title + random line + sound (full heap)
   bootWifiScanConnect(*board().display);   // V1: scan + auto-connect during the splash text.
+#if defined(BOARD_TAB5)
+  evil::c6MaybeUpdate(*board().display);   // Tab5/CoreP4X: flash the embedded evil C6 slave on first boot
+#endif
   // V1 behaviour: a network joined at boot STAYS joined (taskbar C:On, modules use it directly).
   // Only when boot did NOT connect (no saved creds / AP absent) do we reclaim the ~30K WiFi stack
   // for the menu. Keeping it costs menu heap (~90K -> ~59K) but the screen no longer needs a 31K

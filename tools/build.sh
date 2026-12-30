@@ -366,6 +366,31 @@ cp --preserve=timestamps "$INO" "$B/EvilV2.ino"
 # The generic-cardputer HW-test target reuses the boards/generic sources.
 BOARDDIR="$BOARD"; case "$BOARD" in generic-*) BOARDDIR="generic";; cores3|stickc_plus|stickc_plus2|sticks3|corefire|tab5|corep4x|papermono) BOARDDIR="core2";; esac
 [ -d "$ROOT/boards/$BOARDDIR" ] && { mkdir -p "$B/src/board"; cp -r --preserve=timestamps "$ROOT/boards/$BOARDDIR/." "$B/src/board/"; }
+# Tab5 / CoreP4X: embed the ESP32-C6 "evil" slave firmware in flash .rodata so the host can
+# auto-flash it on first boot (src/core/c6_update.cpp). .incbin reads the committed .bin directly;
+# the size+sha comment makes the .S text change when the .bin does, so incremental builds recompile it.
+# Not generated (and the symbols not referenced) on any other board.
+case "$BOARD" in
+  tab5|corep4x)
+    C6BIN="$ROOT/boards/core2/c6_slave.bin"
+    if [ -f "$C6BIN" ]; then
+      C6SHA="$(sha256sum "$C6BIN" | cut -c1-16)"; C6SZ="$(stat -c%s "$C6BIN")"
+      cat > "$B/src/core/c6_fw.S" <<C6ASM
+/* evil ESP32-C6 slave firmware: $C6SZ bytes, sha256 $C6SHA */
+  .section .rodata.evil_c6_fw,"a"
+  .global evil_c6_fw
+  .global evil_c6_fw_end
+  .balign 16
+evil_c6_fw:
+  .incbin "$C6BIN"
+evil_c6_fw_end:
+C6ASM
+    else
+      echo "[build] WARNING: $C6BIN missing - C6 auto-flash disabled" >&2
+      printf '  .section .rodata.evil_c6_fw,"a"\n  .global evil_c6_fw\n  .global evil_c6_fw_end\n  .balign 16\nevil_c6_fw:\nevil_c6_fw_end:\n' > "$B/src/core/c6_fw.S"
+    fi
+    ;;
+esac
 # Partition table. Default is the 8MB layout (Cardputer/Core2: 4MB app). The CYD
 # (and other 4MB-flash boards) need a table that fits 4MB, or the bootloader rejects
 # it ("partition ... exceeds flash chip size") and loops -> black screen.

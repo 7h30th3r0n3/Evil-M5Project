@@ -106,6 +106,11 @@
     <td>ESP32-S3</td>
     <td><a href="https://shop.m5stack.com/products/m5papermono-with-lora-nfc-800x480-3-97-eink-display?ref=7h30th3r0n3">M5Stack</a></td>
   </tr>
+  <tr>
+    <td>M5Stack CoreP4X</td>
+    <td>ESP32-P4 + C6</td>
+    <td><a href="https://shop.m5stack.com/products/m5stack-corep4x-dev-kit-with-2-64-inch-display-esp32-p4?ref=7h30th3r0n3">M5Stack</a></td>
+  </tr>
 </table>
 
 ### 🖥️ Other supported boards
