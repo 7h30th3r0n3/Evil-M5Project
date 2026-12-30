@@ -13,6 +13,7 @@
 #include "netstore.h"
 #include "storage.h"
 #include "board.h"
+#include "c5_uart.h"
 
 namespace evil {
 namespace c5scan {
@@ -50,17 +51,11 @@ inline bool enabled() { return storage().cfgInt("c5_uart_ward", 0) != 0; }
 // (5 GHz included). No-op (returns 0) when disabled or no C5 pins are configured.
 inline int mergeC5Scan(uint32_t timeoutMs = 2500) {
   if (!enabled()) return 0;
-  int rx = storage().cfgInt("c5_rx", board().pins.c5_rx);
-  int tx = storage().cfgInt("c5_tx", board().pins.c5_tx);
-  if (rx < 0) return 0;
 
   static HardwareSerial c5(2);   // UART2 (GPS owns UART1); same wiring as Wardriving
-  c5.setRxBufferSize(4096);
-  c5.begin(115200, SERIAL_8N1, rx, (tx >= 0 ? tx : -1));
-  delay(40);
-  c5.print("WARD ON\n");  delay(20);
-  c5.print("BAND ALL\n"); delay(20);
-  c5.print("START\n");
+  c5uart::PinPair c5pins{-1, -1};
+  if (!c5uart::openDualRadio(c5, &c5pins, /*useCache=*/true)) return 0;
+  c5uart::startWardStream(c5);
 
   char line[168]; int pos = 0; int added = 0;
   uint32_t t0 = millis();
@@ -88,8 +83,7 @@ inline int mergeC5Scan(uint32_t timeoutMs = 2500) {
     }
     delay(2);
   }
-  c5.print("STOP\n");
-  c5.end();
+  c5uart::closeQuiet(c5, c5pins, c5uart::currentBoardDesc().isCardputerAdv, /*sendStop=*/true);
   Serial.printf("[C5SCAN] merged %d new AP(s) from wired C5 (dual-band)\n", added);
   return added;
 }

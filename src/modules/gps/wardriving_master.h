@@ -19,6 +19,7 @@
 #include "../../core/theme.h"   // theme().taskbarDivider = V1 taskbarDividerColor
 #include "../../core/layout.h"
 #include "gps_core.h"
+#include "../../core/c5_uart.h"
 
 // --- shared narrow-panel text clamp (defined once per TU) --------------------------
 // On >=240px panels returns the string unchanged (byte-identical on Cardputer/Core2/...);
@@ -122,13 +123,11 @@ class WardrivingMasterModule : public Module {
     // owns UART1 too) and log those APs to the SAME WiGLE CSV. Gated on cfg "c5_uart_ward" so ESP-NOW
     // setups are unchanged and never get duplicate rows. Pins from c5_rx/c5_tx cfg or board pins.
     c5on_ = false;
+    c5pins_ = {-1, -1};
     if (storage().cfgInt("c5_uart_ward", 0)) {
-      int rx = storage().cfgInt("c5_rx", board().pins.c5_rx);
-      int tx = storage().cfgInt("c5_tx", board().pins.c5_tx);
-      if (rx >= 0) {
-        c5ser_.setRxBufferSize(4096);
-        c5ser_.begin(115200, SERIAL_8N1, rx, (tx >= 0 ? tx : -1));
+      if (c5uart::openDualRadio(c5ser_, &c5pins_, /*useCache=*/false)) {
         c5pos_ = 0; c5on_ = true;
+        c5uart::startWardStream(c5ser_);
       }
     }
     storage().mkdirs("/evil/wardriving");
@@ -195,7 +194,7 @@ class WardrivingMasterModule : public Module {
     (void)ctx;
     if (!noSd_ && !allocFail_) {
       if (!espFail_) { esp_now_unregister_recv_cb(); esp_now_deinit(); }
-      if (c5on_) { c5ser_.end(); c5on_ = false; }
+      if (c5on_) { c5uart::closeQuiet(c5ser_, c5pins_, c5uart::currentBoardDesc().isCardputerAdv, /*sendStop=*/false); c5on_ = false; }
       gps_.end();
       radio().release();
     }
@@ -386,6 +385,7 @@ class WardrivingMasterModule : public Module {
 
   gpsx::GpsCore gps_;
   HardwareSerial c5ser_{2};         // dual-radio: wired C5 stream on UART2 (GPS owns UART1)
+  c5uart::PinPair c5pins_{-1, -1};
   bool     c5on_ = false;
   char     c5line_[200];
   uint16_t c5pos_ = 0;

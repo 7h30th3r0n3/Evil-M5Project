@@ -447,15 +447,15 @@ void boardBegin() {
     s_board.pins.hat_b = 15;   // Cardputer-ADV Grove UART TX
     s_board.pins.gps_rx = 15;  // GNSS UART2 RX (= gps_pins_mode 1), unchanged
     s_board.pins.gps_tx = 13;  // GNSS UART2 TX
-    // PINGEQUA ADV rev (dedicated C5 UART1, separate from GNSS): C5 TX=G5 / RX=G6 / reset=G4.
-    // NOT set as the default here: the current ADV wires the C5 on the shared Grove UART
-    // (13/15, = hat_a/hat_b) which conflicts with GNSS. The new rev is opt-in via config so
-    // the board you have today is unchanged. On the new board, put in /evil/config/config.txt:
+    // Dedicated C5 UART (separate from GNSS on 15/13): C5 TX=G5 / RX=G6 / c5_rst=-1.
+    // NOT hardcoded as default here: legacy shared Grove UART setups use 13/15 (= hat_a/hat_b).
+    // C5 consumers auto-probe RX6/TX5 when c5_rx/c5_tx are unset; to pin explicitly, put in
+    // /evil/config/config.txt:
     //     c5_tx=5     (S3->C5 RX, GPIO6)   c5_rx=6   (S3<-C5 TX, GPIO7 strap, kept as RX input)
-    //     c5_rst=4    (optional open-drain reset, left released)
-    // GNSS (15/13, UART2) and C5 (5/6, UART1) are then separate UARTs -> run together.
-    // To make it the hardwired default instead, uncomment:
-    //   s_board.pins.c5_rx = 6; s_board.pins.c5_tx = 5; s_board.pins.c5_rst = 4;
+    //     c5_rst=-1   (software recovery only; keep GPIO4 high-Z / never driven as reset)
+    // GNSS (15/13, UART1) and C5 (5/6, UART2) then run concurrently on separate UARTs.
+    // To hardwire the pins at compile time instead, uncomment:
+    //   s_board.pins.c5_rx = 6; s_board.pins.c5_tx = 5; s_board.pins.c5_rst = -1;
   }
 
   // NOTE: a resident full-screen canvas was tried here (V1 parity) but it grabs the

@@ -20,6 +20,7 @@
 #include "../../core/module.h"
 #include "../../core/board.h"
 #include "../../core/storage.h"   // storage().cfgInt for the c5_rx/c5_tx/c5_rst overrides
+#include "../../core/c5_uart.h"
 #include "../../core/theme.h"
 #include "../../core/layout.h"  // responsive layout helpers (lay::)
 
@@ -33,65 +34,58 @@ class C5SerialModule : public Module {
 
   bool enter(Context& ctx) override {
     Display& d = ctx.display;
-    // V1 c5_uartBegin: Cardputer RX1/TX2, Cardputer-ADV RX13/TX15 (Grove UART shared w/ GNSS).
-    // Pin priority (low->high): Grove default 1/2 -> board HAT pins (legacy shared wiring) ->
-    // board DEDICATED C5 UART (PINGEQUA ADV rev, separate UART1) -> config c5_rx/c5_tx override.
-    rxPin_ = 1; txPin_ = 2;
-    if (board().pins.hat_a >= 0 && board().pins.hat_b >= 0) { rxPin_ = board().pins.hat_a; txPin_ = board().pins.hat_b; }
-    if (board().pins.c5_rx >= 0 && board().pins.c5_tx >= 0) { rxPin_ = board().pins.c5_rx; txPin_ = board().pins.c5_tx; }
-    bool explicitPins_ = false;
-    { int r = storage().cfgInt("c5_rx", -1); if (r >= 0) { rxPin_ = r; explicitPins_ = true; }
-      int t = storage().cfgInt("c5_tx", -1); if (t >= 0) txPin_ = t; }
-    // Optional open-drain C5 reset (board c5_rst / config "c5_rst"): leave RELEASED (high-Z via
-    // the board's external pull-up) so we never hold the C5 in reset. The C5 TX pin (GPIO7) is a
-    // strap with a 10k pull-up: our rxPin_ is a UART input (never driven low), so the C5 straps
-    // high and boots cleanly. No special handling needed beyond not driving rxPin_.
+    // Optional open-drain C5 reset (board c5_rst / config "c5_rst"): default -1 leaves GPIO4
+    // untouched (software recovery only). Only applied when explicitly configured >= 0.
     { int rst = board().pins.c5_rst; int rc = storage().cfgInt("c5_rst", -1); if (rc >= 0) rst = rc;
       if (rst >= 0) {
-        // c5_rst_hi (PINGEQUA Scout Cap): active-HIGH open-drain MOSFET reset -> drive the gate
-        // LOW to keep the C5 RELEASED (MOSFET off). Default 0 = active-LOW wiring straight to EN,
-        // where high-Z + the board pull-up holds EN released (stock behaviour, unchanged).
         if (storage().cfgInt("c5_rst_hi", 0)) { pinMode(rst, OUTPUT); digitalWrite(rst, LOW); }
         else                                  { pinMode(rst, INPUT); }   // high-Z = released
       } }
-    Serial1.setRxBufferSize(4096);
-    Serial1.begin(115200, SERIAL_8N1, rxPin_, txPin_);
-    started_ = true;
     // V1 persistent defaults (g_c5_* module-wide; here per-session members).
     deauth_on_ = true; ward_on_ = false; sniff_on_ = false; led_on_ = true;
     strncpy(band_, "ALL", sizeof(band_)); band_[sizeof(band_) - 1] = 0;
     apCount_ = 0; apCursor_ = 0; index_ = 0; rxpos_ = 0;
     lastRxBlink_ = 0; blinkShown_ = false; done_ = false; dirty_ = true;
+    started_ = false; present_ = false;
 
     buffered_ = d.beginBuffer(16);   // V1 full-screen M5Canvas (16bpp), falls back
 
-    // V1: "Checking" screen, 1 s settle, then present-check; on failure an error
-    // screen for 2.5 s; then align the UI to the slave's real state via INFO.
-    uiHeader(d, "Checking ESP32C5"); footer(d, "sending STOP / HELP");
-    delay(1000);
-    bool present = checkDevicePresent();
-    // PINGEQUA auto-detect: if the C5 did not answer on the resolved pins AND the user did not pin them
-    // down with a c5_rx config, sweep the known wired-C5 pin pairs (Scout Cap G6/G5, ADV Grove both
-    // orientations) before giving up. Additive: never runs when a C5 already answered or when c5_rx is
-    // set explicitly, so a configured setup is untouched. Adopts the first pair that replies.
-    if (!present && !explicitPins_) {
-      static const struct { int rx, tx; } kProbe[] = { {6, 5}, {13, 15}, {15, 13} };
-      for (auto& p : kProbe) {
-        if (p.rx == rxPin_ && p.tx == txPin_) continue;   // already tried
+    // Side-effect-free probe (PING / INFO, never STOP) across resolved candidates.
+    // Strict C5 response validation rejects GNSS NMEA lines on shared HAT pins.
+    const c5uart::BoardUartDesc desc = c5uart::currentBoardDesc();
+    const int cfgRx = storage().cfgInt("c5_rx", -1);
+    int cfgTx = storage().cfgInt("c5_tx", -1);
+    if (cfgRx >= 0 && cfgTx < 0) {
+      if (desc.boardC5Tx >= 0)  cfgTx = desc.boardC5Tx;
+      else if (desc.hatB >= 0)  cfgTx = desc.hatB;
+    }
+    c5uart::PinPair cands[4];
+    const size_t nCand = c5uart::buildCandidateList(desc, cfgRx, cfgTx, /*dualRadio=*/false, cands, 4);
+    if (nCand > 0) { rxPin_ = cands[0].rx; txPin_ = cands[0].tx; }
+    else           { rxPin_ = cfgRx;       txPin_ = cfgTx; }
+
+    uiHeader(d, "Checking ESP32C5"); footer(d, "probing PING / INFO");
+    delay(200);
+    c5uart::ArduinoSerialHal hal(Serial1);
+    bool present = false;
+    for (size_t i = 0; i < nCand; ++i) {
+      if (i > 0) {
         uiHeader(d, "Auto-detect C5");
-        char pr[28]; snprintf(pr, sizeof(pr), "probing RX%d TX%d", p.rx, p.tx);
+        char pr[28]; snprintf(pr, sizeof(pr), "probing RX%d TX%d", cands[i].rx, cands[i].tx);
         footer(d, pr);
-        Serial1.end();
-        Serial1.setRxBufferSize(4096);
-        Serial1.begin(115200, SERIAL_8N1, p.rx, p.tx);
-        if (checkDevicePresent()) { rxPin_ = p.rx; txPin_ = p.tx; present = true; break; }
+      }
+      const bool keepG5High = desc.isCardputerAdv && (cands[i].tx == 5);
+      if (c5uart::probePair(hal, cands[i], 700, 2, keepG5High)) {
+        rxPin_ = cands[i].rx; txPin_ = cands[i].tx;
+        present = true; started_ = true;
+        lastRxBlink_ = millis();
+        break;
       }
     }
     if (!present) {
       int y = uiHeader(d, "ESP32C5 ERROR");
       d.setText(color::Red, theme().menuBg, lay::body(d)); d.text(0, y, d.width() < 240 ? "TX ok, no RX." : "TX ok but no RX from C5.");
       d.setText(theme().menuTextUnfoc, theme().menuBg, lay::body(d));
-      // PINGEQUA: print the pins actually tried so a wiring/pin mismatch is obvious at the error screen.
       char pinl[40];
       { int rst = board().pins.c5_rst; int rc = storage().cfgInt("c5_rst", -1); if (rc >= 0) rst = rc;
         if (rst >= 0) snprintf(pinl, sizeof(pinl), "Tried RX%d TX%d RST%d", rxPin_, txPin_, rst);
@@ -102,9 +96,11 @@ class C5SerialModule : public Module {
       footer(d, "BACKSPACE");
       delay(2500);
     }
-    present_ = present;   // remember for the restore-on-exit (PINGEQUA): entry sent STOP to the C5
-    flushInput();
-    if (present) syncStateFromInfo(d);
+    present_ = present;
+    if (present) {
+      flushInput();
+      syncStateFromInfo(d);
+    }
     dirty_ = true;
     return true;
   }
@@ -131,15 +127,15 @@ class C5SerialModule : public Module {
     Display& d = ctx.display;
     if (buffered_) { d.endBuffer(); buffered_ = false; }
     if (started_) {
-      // PINGEQUA: entering this module sends STOP to the C5 (checkDevicePresent), which stock
-      // slave_unified_C5 persists to NVS -> the C5 then stays SILENT across power cycles and looks
-      // dead (0 APs in Wardriving Master). Restore scanning on the way out unless the user explicitly
-      // hit Stop/Factory here, then send QUIET so the C5 drops its TX (GPIO7) back to Hi-Z immediately
-      // (QUIET is ignored safely on stock C5 firmware). Gated on a C5 actually being present, so a
-      // board with nothing wired to the UART is unchanged.
-      if (present_ && !userStopped_) { Serial1.print("START\n"); delay(30); }
-      Serial1.print("QUIET\n"); delay(30);
-      Serial1.end(); started_ = false;
+      // Entry probe is read-only (PING/INFO), so slave scan state is preserved as-is.
+      // Send QUIET when a C5 answered so companion firmware drops its TX pin back to Hi-Z
+      // immediately (safely ignored on stock slave_unified_C5 firmware), then restore
+      // Cardputer-ADV GPIO5 HIGH so the HAT POWER_EN rail stays powered.
+      if (present_) { Serial1.print("QUIET\n"); delay(30); }
+      Serial1.end();
+      const bool isAdv = c5uart::currentBoardDesc().isCardputerAdv;
+      c5uart::restorePinsAfterEnd({rxPin_, txPin_}, isAdv && (txPin_ == 5));
+      started_ = false;
     }
   }
 
@@ -282,21 +278,7 @@ class C5SerialModule : public Module {
     d.flush();
   }
 
-  // ===================== Present check + state sync =====================
-  bool checkDevicePresent() {
-    for (int attempt = 0; attempt < 3; ++attempt) {
-      flushInput();
-      Serial1.print("STOP\n"); delay(80); Serial1.print("HELP\n");
-      uint32_t t0 = millis();
-      while (millis() - t0 < 1200) {
-        evilWdtFeed();
-        if (Serial1.available()) { while (Serial1.available()) Serial1.read(); lastRxBlink_ = millis(); return true; }
-        delay(5);
-      }
-    }
-    return false;
-  }
-
+  // ===================== State sync =====================
   void applyInfoLine(const char* l) {
     if (!l || !l[0]) return;
     if      (!strncmp(l, "deauthEnabled:", 14)) deauth_on_ = (strstr(l, "ON") != nullptr);
@@ -530,9 +512,18 @@ class C5SerialModule : public Module {
 
   // ===================== Action dispatch (V1 switch) =====================
   void doAction(Display& d, int index) {
+    if (!started_ && index != 29) {
+      if (!c5uart::isValidPinPair(rxPin_, txPin_)) {
+        feedback(d, "C5 PINS", "Invalid c5_rx/c5_tx");
+        return;
+      }
+      Serial1.setRxBufferSize(4096);
+      Serial1.begin(115200, SERIAL_8N1, rxPin_, (txPin_ >= 0 ? txPin_ : -1));
+      started_ = true;
+    }
     switch (index) {
-      case 0: userStopped_ = false; Serial1.print("START\n"); rawMonitor(d); break;   // user started: restore-on-exit stays enabled
-      case 1: userStopped_ = true;  Serial1.print("STOP\n"); feedback(d, "STOP", "Attack stopped"); break;   // explicit stop: honour it on exit
+      case 0: Serial1.print("START\n"); rawMonitor(d); break;
+      case 1: Serial1.print("STOP\n"); feedback(d, "STOP", "Attack stopped"); break;
       case 2: runScriptListCommand(d, "SCAN ALL"); if (apCount_) viewApList(d); break;
       case 3: runScriptListCommand(d, "SCAN"); if (apCount_) viewApList(d); break;
       case 4: runScriptListCommand(d, "LIST"); if (apCount_) viewApList(d); break;
@@ -588,7 +579,6 @@ class C5SerialModule : public Module {
         feedback(d, "LED", led_on_ ? "On" : "Off");
         break;
       case 28:
-        userStopped_ = true;   // factory reset: do not auto-START on exit
         Serial1.print("FACTORY\n");
         feedback(d, "FACTORY", "Slave reset to defaults");
         syncStateFromInfo(d);
@@ -635,8 +625,7 @@ class C5SerialModule : public Module {
   int    index_ = 0;
   bool   started_ = false, dirty_ = true, done_ = false;
   bool   buffered_ = false;
-  bool   present_ = false;       // a C5 answered at entry (gates the restore-on-exit)
-  bool   userStopped_ = false;   // user explicitly hit Stop/Factory this session -> don't auto-START on exit
+  bool   present_ = false;       // a C5 answered at entry (gates QUIET on exit)
   bool   deauth_on_ = true, ward_on_ = false, sniff_on_ = false, led_on_ = true;
   char   band_[6] = "ALL";
   bool   blinkShown_ = false;
