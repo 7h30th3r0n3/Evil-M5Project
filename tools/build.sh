@@ -41,6 +41,14 @@ case "$BOARD" in
     FQBN="m5stack:esp32:m5stack_cores3:PartitionScheme=custom,PSRAM=enabled"
     BOARDDEF="-DBOARD_CORES3 -DEVIL_HAS_LFS -DEVIL_GPS_BAUD=9600"
     ;;
+  stickc)
+    # M5StickC (2020, the original): ESP32-PICO-D4, 4MB flash, NO PSRAM, NO SD, NO buzzer.
+    # 2 buttons only (BtnA=G37, BtnB=G39; no UP -> DOWN wraps for UP, handled in board_core2.cpp).
+    # IR TX=G9 active-low. Same 4MB/EVIL_LITE constraints as the StickC-Plus v1.1: BLE off (IRAM),
+    # HAT-heavy modules dropped (no HAT bus usage anyway).
+    FQBN="m5stack:esp32:m5stack_stickc:FlashSize=4M,PartitionScheme=custom"
+    BOARDDEF="-DBOARD_STICKC -DEVIL_BLE_DISABLED -DEVIL_LITE -DEVIL_HAS_LFS -DEVIL_GPS_BAUD=9600"
+    ;;
   stickc_plus)
     # M5StickC-Plus (v1.1): classic ESP32-PICO-D4, 135x240 -> 240x135 landscape. Buttons SEL=37/
     # UP=0/DW=39. NO SD, NO touch, NO PSRAM. Reuses board_core2.cpp (M5Unified). BLE off.
@@ -364,7 +372,7 @@ INO=$(ls "$ROOT"/*.ino | head -1)
 cp --preserve=timestamps "$INO" "$B/EvilV2.ino"
 [ -d "$ROOT/src" ] && cp -r --preserve=timestamps "$ROOT/src/." "$B/src/"
 # The generic-cardputer HW-test target reuses the boards/generic sources.
-BOARDDIR="$BOARD"; case "$BOARD" in generic-*) BOARDDIR="generic";; cores3|stickc_plus|stickc_plus2|sticks3|corefire|tab5|corep4x|papermono) BOARDDIR="core2";; esac
+BOARDDIR="$BOARD"; case "$BOARD" in generic-*) BOARDDIR="generic";; cores3|stickc|stickc_plus|stickc_plus2|sticks3|corefire|tab5|corep4x|papermono) BOARDDIR="core2";; esac
 [ -d "$ROOT/boards/$BOARDDIR" ] && { mkdir -p "$B/src/board"; cp -r --preserve=timestamps "$ROOT/boards/$BOARDDIR/." "$B/src/board/"; }
 # Tab5 / CoreP4X: embed the ESP32-C6 "evil" slave firmware in flash .rodata so the host can
 # auto-flash it on first boot (src/core/c6_update.cpp). .incbin reads the committed .bin directly;
@@ -461,9 +469,10 @@ spiffs,   data, spiffs,  0x610000, 0x9E0000,
 coredump, data, coredump,0xFF0000, 0x10000,
 CSV
     ;;
-  stickc_plus)
-    # StickC-Plus v1.1 = 4MB flash, NO SD -> needs a LittleFS ("spiffs"-labelled) partition for
-    # the /evil tree. App is ~3.2MB (BLE off); give it 3.25MB, LittleFS 640KB, coredump 64KB.
+  stickc|stickc_plus)
+    # StickC (2020) / StickC-Plus v1.1 = 4MB flash, NO SD -> needs a LittleFS ("spiffs"-labelled)
+    # partition for the /evil tree. App is ~3.2MB (BLE off); give it 3.25MB, LittleFS 640KB,
+    # coredump 64KB. Identical 4MB layout for both boards.
     cat > "$B/partitions.csv" <<CSV
 nvs,      data, nvs,     0x9000,   0x5000,
 otadata,  data, ota,     0xe000,   0x2000,
