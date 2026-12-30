@@ -25,6 +25,10 @@
   <p>No M5Burner, no esptool, no Arduino. Open it in Chrome or Edge, plug in over USB, click Install.</p>
   <h3>👉 <a href="https://7h30th3r0n3.github.io/Evil-Flasher/">Open the Evil-Flasher</a></h3>
 
+  <h3>🎮 No device yet? Try it in your browser</h3>
+  <p>The V2 firmware running on a simulated Cardputer: same menus, same screens, same keys. Nothing is transmitted.</p>
+  <h3>👉 <a href="https://7h30th3r0n3.github.io/Evil-Simulator/">Open the simulator</a> <sub>(<a href="https://github.com/7h30th3r0n3/Evil-Simulator">source</a>)</sub></h3>
+
   <img src="./Github-Img/Evil-Family.jpg" width="500" />
 
   <h3>🛒 Get the hardware &amp; support the project</h3>
