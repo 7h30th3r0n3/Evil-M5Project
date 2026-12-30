@@ -40,6 +40,11 @@
   #define STK_UP_PIN 0
   #define STK_DW_PIN 39
   #define STK_SEL_PIN 37
+#elif defined(BOARD_STICKC)           // M5StickC (2020): only 2 buttons (no UP) -> DOWN wraps for UP
+  #define EVIL_STICK 1
+  #define STK_UP_PIN (-1)
+  #define STK_DW_PIN 39
+  #define STK_SEL_PIN 37
 #elif defined(BOARD_STICKS3)          // StickS3: only 2 buttons (no UP) -> DOWN wraps for UP
   #define EVIL_STICK 1
   #define STK_UP_PIN (-1)
@@ -1225,17 +1230,23 @@ void boardBegin() {
   s_board.pins.ir_tx  = 46;                            // StickS3 onboard IR TX (G46; RX=G42)
   s_board.pins.hat_a  = 9; s_board.pins.hat_b = 10;    // UART shell / C5 on the Grove (shares GPS port)
   #else
-  // StickC-Plus / Plus2: NO SD slot. The Core2 SD pins (18/38/23) would hang the PICO's internal
-  // flash/PSRAM bus -> INT_WDT bootloop, so disable SD; LittleFS on internal flash holds /evil.
+  // StickC-Plus / Plus2 / original StickC: NO SD slot. The Core2 SD pins (18/38/23) would hang the
+  // PICO's internal flash/PSRAM bus -> INT_WDT bootloop, so disable SD; LittleFS on internal flash
+  // holds /evil.
+  #if defined(BOARD_STICKC)
+  // Original M5StickC (2020): NO buzzer -> no CAP_SPEAKER (the Plus family has one).
+  s_board.caps = CAP_WIFI | CAP_IMU | CAP_IR | CAP_HAT_BUS | CAP_LORA;
+  #else
   s_board.caps = CAP_WIFI | CAP_IMU | CAP_SPEAKER | CAP_IR | CAP_HAT_BUS | CAP_LORA;   // + IR + Grove UART (shell/C5)
+  #endif
   s_board.pins.hat_a = 32; s_board.pins.hat_b = 33;    // UART shell / C5 on the Grove (shares GPS port)
   #if defined(BOARD_STICKC_PLUS2)
   s_board.caps |= CAP_BLE;   // BLE re-enabled via the BLE-only core patch (see tools/build.sh core2 note).
-                             // StickC-Plus 1.1 stays BLE-off (EVIL_LITE 4MB build, out of scope).
+                             // StickC-Plus 1.1 and the original StickC stay BLE-off (EVIL_LITE 4MB builds).
   s_board.pins.ir_tx = 19;   // StickC-Plus2 IR TX (G19, shared with the red LED)
   #else
-  s_board.pins.ir_tx = 9;    // StickC-Plus 1.1 IR TX (G9, active-low driver)
-  s_board.pins.ir_active_low = 1;   // G9 drives the IR LED active-low on StickC-Plus 1.1
+  s_board.pins.ir_tx = 9;    // StickC-Plus 1.1 / original StickC IR TX (G9)
+  s_board.pins.ir_active_low = 1;   // G9 drives the IR LED active-low (M5 docs confirm for both)
   #endif
   s_board.pins.sd_cs = s_board.pins.sd_sck = s_board.pins.sd_miso = s_board.pins.sd_mosi = -1;
   #endif

@@ -68,7 +68,7 @@
     <td><a href="https://shop.m5stack.com/products/m5stack-cores3-esp32s3-lotdevelopment-kit?ref=7h30th3r0n3">M5Stack</a> / <a href="https://s.click.aliexpress.com/e/_DlFvqIT">AliExpress</a></td>
   </tr>
   <tr>
-    <td>M5Stack CoreS3 SE</td>
+    <td>M5Stack CoreS3 SE</tdarduino-cli core install m5stack:esp32>
     <td>ESP32-S3</td>
     <td><a href="https://shop.m5stack.com/products/m5stack-cores3-se-iot-controller-w-o-battery-bottom?ref=7h30th3r0n3">M5Stack</a></td>
   </tr>
@@ -77,6 +77,10 @@
     <td>ESP32-S3</td>
     <td><a href="https://shop.m5stack.com/products/atoms3r-dev-kit?ref=7h30th3r0n3">M5Stack</a></td>
   </tr>
+  <tr>
+    <td>Original M5StickC (2020)</td>
+    <td>ESP32</td>
+  </tr>  
   <tr>
     <td>M5StickC Plus v1.1</td>
     <td>ESP32</td>
@@ -328,4 +332,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
