@@ -15,8 +15,16 @@
     <img src="https://img.shields.io/badge/license-MIT-green?style=for-the-badge" alt="License"/>
     <a href="https://discord.com/invite/qbwAJch25S"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"/></a>
   </p>
-
-  <b>Evil-M5Project V2.0.0</b> is a <b>multi-device</b> firmware: one codebase that runs on an <b>M5Cardputer</b> (and Core2, CoreS3, Fire, StickC Plus / Plus2, StickS3, CYD, LilyGo T-LoRa Pager and more), turning it into a pocket red-team lab with <b>110+ offensive and defensive modules</b> for WiFi, Bluetooth, NFC, Sub-GHz, LoRa and full network attacks, driven from the on-board keyboard, a remote WebUI, or the USB serial console. Built for learning network security, authorized pentests, and CTFs.
+<p align="center">
+ <a href="https://www.star-history.com/7h30th3r0n3/evil-m5project">
+  <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/badge?repo=7h30th3r0n3/Evil-M5Project&type=trending&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/badge?repo=7h30th3r0n3/Evil-M5Project&type=trending" />
+   <img alt="GitHub Trending Repository of the Day" src="https://api.star-history.com/badge?repo=7h30th3r0n3/Evil-M5Project&type=trending" />
+  </picture>
+ </a>
+</p>
+<b>Evil-M5Project V2.0.0</b> is a <b>multi-device</b> firmware: one codebase that runs on an <b>M5Cardputer</b> (and Core2, CoreS3, Fire, StickC Plus / Plus2, StickS3, CYD, LilyGo T-LoRa Pager and more), turning it into a pocket red-team lab with <b>110+ offensive and defensive modules</b> for WiFi, Bluetooth, NFC, Sub-GHz, LoRa and full network attacks, driven from the on-board keyboard, a remote WebUI, or the USB serial console. Built for learning network security, authorized pentests, and CTFs.
 
   > <i>Disclaimer</i>: The creator of Evil-M5Project is not responsible for any misuse of this tool. It is intended solely for ethical and educational purposes. Users are reminded to comply with all applicable laws and regulations in their jurisdiction. All files provided with Evil-M5Project are designed to be used in a controlled environment and must be used in compliance with all applicable laws and regulations. Misuse or illegal use of this tool is strictly prohibited and not supported by the creator.
 <p>⭐ <b>A star really helps.</b> </br>
