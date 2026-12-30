@@ -157,10 +157,8 @@ inline bool mifare_write_block(uint8_t block, const uint8_t* data16) {
         nfc_cmd(0xDB); // CMD_CLEAR_FIFO
         nfc_wr(NFC_TIMER_EMV, nfc_rr(NFC_TIMER_EMV) & ~0x02); // clear NRT EMV bit 1
         nfc_wr(NFC_ISO14443A, nfc_rr(NFC_ISO14443A) | 0xC0);  // enforce no_tx_par + no_rx_par
-        nfc_select();
-        cc_spi->transfer(NFC_OP_READ | 0x1A);
-        for (int i = 0; i < 4; i++) cc_spi->transfer(0x00);
-        nfc_deselect();
+        uint8_t irq[4];
+        rr_n(0x1A, irq, 4);   // reading the IRQ registers clears them
         nfc_wr(NFC_TX_BYTES1 + 1, total_bits & 0xFF);
         nfc_wr(NFC_TX_BYTES1, (total_bits >> 8) & 0xFF);
         nfc_fifo_w(packed, packed_len);
@@ -169,13 +167,8 @@ inline bool mifare_write_block(uint8_t block, const uint8_t* data16) {
         unsigned long dl = millis() + 25;
         bool got_txe = false, got_rxe = false;
         while (millis() < dl) {
-            nfc_select();
-            cc_spi->transfer(NFC_OP_READ | 0x1A);
-            uint8_t r0 = cc_spi->transfer(0x00);
-            uint8_t r1 = cc_spi->transfer(0x00);
-            uint8_t r2 = cc_spi->transfer(0x00);
-            cc_spi->transfer(0x00); // r3 (target IRQs, not needed)
-            nfc_deselect();
+            rr_n(0x1A, irq, 4);
+            uint8_t r0 = irq[0], r1 = irq[1], r2 = irq[2];   // irq[3] = target IRQs, not needed
             if (r0 & 0x08) got_txe = true;        // TXE
             if (r0 & 0x10) { got_rxe = true; break; } // RXE
             if (r1 & 0x40) break;                 // NRE
@@ -184,19 +177,14 @@ inline bool mifare_write_block(uint8_t block, const uint8_t* data16) {
         }
         if (!got_rxe) return -1;
 
-        nfc_select();
-        cc_spi->transfer(NFC_OP_READ | NFC_FIFO_STA1);
-        uint8_t sta0 = cc_spi->transfer(0x00); // FIFO_STATUS1
-        uint8_t sta1 = cc_spi->transfer(0x00); // FIFO_STATUS2
-        nfc_deselect();
+        uint8_t sta[2];
+        rr_n(NFC_FIFO_STA1, sta, 2);
+        uint8_t sta0 = sta[0], sta1 = sta[1];   // FIFO_STATUS1, FIFO_STATUS2
         int bytes = (((sta1 >> 6) & 3) << 8) | sta0;
         int lb = (sta1 >> 1) & 7;
         if (bytes == 0) return -1;
         uint8_t rx_buf[4];
-        nfc_select();
-        cc_spi->transfer(NFC_OP_FIFO_R);
-        for (int i = 0; i < (bytes < 4 ? bytes : 4); i++) rx_buf[i] = cc_spi->transfer(0x00);
-        nfc_deselect();
+        fifo_raw(rx_buf, bytes < 4 ? bytes : 4);
         int rx_bits = lb ? ((bytes - 1) * 8 + lb) : (bytes * 8);
         if (rx_bits < 4) return -1;
         return decrypt_ack(rx_buf[0]);

@@ -664,7 +664,12 @@ class WardrivingModule : public Module {
       uint16_t mx = 1; for (int i = 1; i <= 13; i++) if (chanCount_[i] > mx) mx = chanCount_[i];
       int y = lay::px(d, 17); for (int c2 = 1; c2 <= 13; c2++) {
         uint16_t cnt = chanCount_[c2]; uint16_t col = (c2 == ch_) ? color::Yellow : color::Green;
-        d.setText(c2 == ch_ ? color::Yellow : color::White, color::Black, lay::body(d)); snprintf(b, sizeof b, "%2d", c2); d.text(lay::px(d, 2), y, b);
+#if defined(BOARD_PAPERMONO)   // yellow and white look the same on e-paper: show the current channel in reverse
+        d.setText(color::White, c2 == ch_ ? color::White : color::Black, lay::body(d));
+#else
+        d.setText(c2 == ch_ ? color::Yellow : color::White, color::Black, lay::body(d));
+#endif
+        snprintf(b, sizeof b, "%2d", c2); d.text(lay::px(d, 2), y, b);
         if (cnt) { int w = (int)((long)cnt * (W - lay::px(d, 58)) / mx); if (w < lay::px(d, 4)) w = lay::px(d, 4); d.fillRoundRect(lay::px(d, 24), y, w, lay::px(d, 7), lay::px(d, 2), col); }
         else d.fillRect(lay::px(d, 24), y + lay::px(d, 3), lay::px(d, 2), lay::px(d, 1), 0x4208);
         d.setText(color::DarkGray, color::Black, lay::body(d)); snprintf(b, sizeof b, "%d", cnt); d.text(W - lay::px(d, 26), y, b);
@@ -685,9 +690,9 @@ class WardrivingModule : public Module {
       uint32_t dur = (now - t0_) / 1000; int bestR = -127, bestI = -1;
       for (int i = 0; i < wdN_; i++) if (aps_[i].rssi > bestR) { bestR = aps_[i].rssi; bestI = i; }
       d.setText(color::White, color::Black, lay::body(d));
-      snprintf(b, sizeof b, "duree  %lu:%02lu", (unsigned long)(dur / 60), (unsigned long)(dur % 60)); d.text(lay::px(d, 4), lay::px(d, 18), b);
+      snprintf(b, sizeof b, "time   %lu:%02lu", (unsigned long)(dur / 60), (unsigned long)(dur % 60)); d.text(lay::px(d, 4), lay::px(d, 18), b);
       snprintf(b, sizeof b, "uniq %lu   frames %lu", (unsigned long)uniq_, (unsigned long)total_); d.text(lay::px(d, 4), lay::px(d, 30), b);
-      d.setText(color::Green, color::Black, lay::body(d)); snprintf(b, sizeof b, "ouverts  %lu", (unsigned long)(authCount_[0] + authCount_[6])); d.text(lay::px(d, 4), lay::px(d, 44), b);
+      d.setText(color::Green, color::Black, lay::body(d)); snprintf(b, sizeof b, "open     %lu", (unsigned long)(authCount_[0] + authCount_[6])); d.text(lay::px(d, 4), lay::px(d, 44), b);
       d.setText(color::White, color::Black, lay::body(d)); snprintf(b, sizeof b, "OPN%lu WEP%lu WPA%lu W2%lu W3%lu", (unsigned long)authCount_[0], (unsigned long)authCount_[1], (unsigned long)authCount_[2], (unsigned long)authCount_[3], (unsigned long)authCount_[5]); b[lay::fit((int)strlen(b), W / 6)] = 0; d.text(lay::px(d, 4), lay::px(d, 56), b);
       if (bestI >= 0) { d.setText(rssiCol(bestR), color::Black, lay::body(d)); snprintf(b, sizeof b, "best %ddBm %.18s", bestR, aps_[bestI].ssid[0] ? aps_[bestI].ssid : "(hidden)"); b[lay::fit((int)strlen(b), W / 6)] = 0; d.text(lay::px(d, 4), lay::px(d, 70), b); }
       d.setText(color::Cyan, color::Black, lay::body(d)); snprintf(b, sizeof b, "~%.2f AP/min", dur ? (uniq_ * 60.0 / dur) : 0.0); d.text(lay::px(d, 4), lay::px(d, 84), b);
@@ -739,7 +744,7 @@ class WardrivingModule : public Module {
         for (int i = 0; i < trkN_; i++) { double x2, y2; wd::wdDeg2TileF(trkLat_[i], trkLon_[i], mapZ_, x2, y2); int x = (int)lround(W / 2.0 + (x2 - xf) * 256), y = (int)lround(ccy + (y2 - yf) * 256); if (px > -9999) d.drawLine(px, py, x, y, color::Green); px = x; py = y; }
         for (int i = 0; i < wdN_; i++) if (aps_[i].lat != 0 || aps_[i].lon != 0) { double x2, y2; wd::wdDeg2TileF(aps_[i].lat, aps_[i].lon, mapZ_, x2, y2); int x = (int)lround(W / 2.0 + (x2 - xf) * 256), y = (int)lround(ccy + (y2 - yf) * 256); if (x >= 0 && x < W && y >= MAP_TOP && y < MAP_BOT) d.fillCircle(x, y, lay::px(d, 2), rssiCol(aps_[i].rssi)); }
         if (fix) { double x2, y2; wd::wdDeg2TileF(lat, lon, mapZ_, x2, y2); int x = (int)lround(W / 2.0 + (x2 - xf) * 256), y = (int)lround(ccy + (y2 - yf) * 256); if (x >= 0 && x < W && y >= MAP_TOP && y < MAP_BOT) { d.fillCircle(x, y, lay::px(d, 3), color::Cyan); d.drawCircle(x, y, lay::px(d, 5), color::White); } }
-      } else { d.fillRect(0, MAP_TOP, W, MAPH, color::Black); d.setText(color::DarkGray, color::Black, lay::body(d)); d.text(lay::px(d, 4), MAP_TOP + lay::px(d, 30), "attente fix GPS..."); }
+      } else { d.fillRect(0, MAP_TOP, W, MAPH, color::Black); d.setText(color::DarkGray, color::Black, lay::body(d)); d.text(lay::px(d, 4), MAP_TOP + lay::px(d, 30), "waiting GPS fix..."); }
       d.clearClip();   // #20: HUD bars draw full-screen again, outside the fenced viewport
       // #20: repaint the HUD bars (top bar + label strip + footer) ONLY when their content
       // changed. With the tiles fenced above, nothing overdraws the bars, so a stationary or
@@ -753,7 +758,7 @@ class WardrivingModule : public Module {
         drawTopBar();
         d.fillRect(0, lay::px(d, 14), W, lay::px(d, 11), color::Navy);   // label strip 14..25
         d.setText(color::Orange, color::Navy, lay::body(d));
-        if (mapOnly) snprintf(b, sizeof b, "MAP z%d (pas de GPS)", mapZ_);
+        if (mapOnly) snprintf(b, sizeof b, "MAP z%d (no GPS)", mapZ_);
         else         snprintf(b, sizeof b, "TRK z%d t0  %dAP %.2fkm", mapZ_, wdN_, trkDist_ / 1000.0);
         d.text(lay::px(d, 4), lay::px(d, 16), b);
         d.setText((uint16_t)0x4208, color::Navy, lay::body(d)); d.text(W - lay::px(d, 50), lay::px(d, 16), "=/- zoom");

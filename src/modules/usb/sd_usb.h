@@ -15,7 +15,7 @@
 // Teardown: like V1, none. A TinyUSB MSC gadget cannot be un-begun at runtime, and
 // V1 leaves the card exposed to the host after returning to the menu (until reboot).
 #include <Arduino.h>
-#include <SD.h>
+#include "../../core/sd_card.h"
 #include <SPI.h>
 #include <USB.h>
 #include <USBMSC.h>
@@ -30,7 +30,14 @@ namespace evil {
 
 namespace sdusb {
 static USBMSC   s_msc;
+#if defined(BOARD_PAPERMONO)
+static void openBus() {}
+static bool mount() { return SD.begin("/sd", false, false, SDMMC_FREQ_DEFAULT, 8); }   // native slot, pins already set by storage.cpp
+#else
 static SPIClass s_spi;
+static void openBus() { const Pins& p = board().pins; s_spi.begin(p.sd_sck, p.sd_miso, p.sd_mosi, p.sd_cs); }
+static bool mount() { return SD.begin(board().pins.sd_cs, s_spi, 40000000UL); }
+#endif
 
 static int32_t onWrite(uint32_t lba, uint32_t offset, uint8_t* buf, uint32_t bufsize) {
   // No free-space check: the host writes raw sectors (FAT, directories, overwrites), which never
@@ -67,17 +74,16 @@ class SdUsbModule : public Module {
 
   bool enter(Context& ctx) override {
     Display& d = ctx.display;
-    const Pins& p = board().pins;
     SD.end();
     delay(100);
-    sdusb::s_spi.begin(p.sd_sck, p.sd_miso, p.sd_mosi, p.sd_cs);
+    sdusb::openBus();
     // V1 sdToUsb() retried every 1000ms FOREVER with no escape: on a board whose
     // SD slot is empty or whose card is unreadable, enter() never returned and the
     // UI was frozen until a hard reboot. Keep the 1s retry cadence but poll input
     // between attempts so BACK/SELECT aborts cleanly (match cctv backPressed(): V1
     // abort = ENTER || BACKSPACE). Happy path (card present) succeeds on the first
     // begin() and never runs this body, so there is no behavioral regression.
-    while (!SD.begin(p.sd_cs, sdusb::s_spi, 40000000UL)) {
+    while (!sdusb::mount()) {
       Input* in = board().input;
       for (uint32_t t = 0; t < 1000; t += 20) {
         if (in) {

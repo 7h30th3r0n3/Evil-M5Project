@@ -280,7 +280,7 @@ class CastingModule : public Module {
   void ensureDefaultVideos() {
     if (storage().exists("/evil/casting/casting_videos.txt")) return;
     String s =
-      "# Casting : videos YouTube predefinies. Format : nom|videoId\n"
+      "# Casting: preset YouTube videos. Format: name|videoId\n"
       "# videoId = the part after watch?v= in the YouTube URL\n"
       "# --- Evil-M5project / hacking (chaine @Evil-M5project) ---\n"
       "Evil-Cardputer - ESL price tag hack|-oXhbQDvTdw\n"
@@ -318,7 +318,7 @@ class CastingModule : public Module {
         for (uint16_t i = 0; i < txt.length(); i++) rokuKey(t, ("Lit_" + String((char)txt[i])).c_str());
         code = 200;
       }
-      status(d, code > 0 && code < 400 ? "OK" : "Echec", ("HTTP " + String(code)).c_str(), code > 0 && code < 400 ? color::Green : color::Red);
+      status(d, code > 0 && code < 400 ? "OK" : "Failed", ("HTTP " + String(code)).c_str(), code > 0 && code < 400 ? color::Green : color::Red);
       delay(900);
     }
   }
@@ -349,10 +349,10 @@ class CastingModule : public Module {
     std::vector<String> names; for (auto& v : vids) names.push_back(v.first);
     int vi = castSelect(d, "Video (Cast v2)", names);
     if (vi < 0) return;
-    status(d, "Cast v2 en cours...", "LAUNCH + Lounge (qq s)", color::Cyan);
+    status(d, "Cast v2 running...", "LAUNCH + Lounge (few s)", color::Cyan);
     String log; int rc = castv2::flingYouTube(t.ip, vids[vi].second, log);
     Serial.println("[CAST] castv2 rc=" + String(rc) + " " + log);   // echo serie (pilotage agent)
-    status(d, rc == 0 ? "Video lancee !" : "Cast v2 echec", rc == 0 ? vids[vi].first.c_str() : log.c_str(), rc == 0 ? color::Green : color::Red);
+    status(d, rc == 0 ? "Video started!" : "Cast v2 failed", rc == 0 ? vids[vi].first.c_str() : log.c_str(), rc == 0 ? color::Green : color::Red);
     delay(1700);
   }
 

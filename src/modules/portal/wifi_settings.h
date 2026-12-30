@@ -167,8 +167,8 @@ class SetMacAddressModule : public Module {
       } else {
         // V1 setMacAddress error screen: header in default white (no setTextColor).
         // S4: drop text-entry mode so the on-screen keyboard overlay (keyboard-less boards) does not
-        // repaint over the error lines and hide the "XX:XX..." format example (user: format absent,
-        // mangé par le clavier). Text mode is restored below when the error auto-dismisses, keeping
+        // repaint over the error lines and hide the "XX:XX..." format example (user: format missing,
+        // eaten by the keyboard). Text mode is restored below when the error auto-dismisses, keeping
         // the already-typed value.
         in_.endEdit();
         Display& d = ctx.display; d.clear(color::Black);

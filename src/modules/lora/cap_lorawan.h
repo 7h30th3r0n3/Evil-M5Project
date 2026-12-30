@@ -37,6 +37,9 @@ namespace lw {
 #define EVIL_LORA_BUSY 6
 #endif
 static int   NSS = EVIL_LORA_NSS, IRQ = EVIL_LORA_IRQ, RST = EVIL_LORA_RST, BUSY = EVIL_LORA_BUSY;
+#ifndef EVIL_LORA_LDO
+#define EVIL_LORA_LDO false   // true = LDO regulator, for a board wired without the radio's DC-DC converter
+#endif
 constexpr float TCXO = 3.0f;
 constexpr uint8_t SYNC = 0x34;          // public LoRaWAN sync word
 static const float EU868_CH[] = {868.1f, 868.3f, 868.5f, 867.1f, 867.3f,
@@ -141,7 +144,7 @@ static bool start(float freq, uint8_t sf, float bw) {
   if (!s_mod) return false;
   s_sx = new (std::nothrow) SX1262(s_mod);
   if (!s_sx) { delete s_mod; s_mod = nullptr; return false; }
-  int16_t st = s_sx->begin(freq, bw, sf, 5, SYNC, 2, 8, TCXO, false);  // RadioLib 7.x API
+  int16_t st = s_sx->begin(freq, bw, sf, 5, SYNC, 2, 8, TCXO, EVIL_LORA_LDO);  // RadioLib 7.x API
   if (st != RADIOLIB_ERR_NONE) {
     Serial.printf("[LWSNIFF] begin err %d\n", st);
     delete s_sx; delete s_mod; s_sx = nullptr; s_mod = nullptr; return false;

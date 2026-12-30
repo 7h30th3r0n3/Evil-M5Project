@@ -877,7 +877,7 @@ void boardBegin() {
       v=(v<<1)|(digitalRead(EVIL_TOUCH_MISO)?1:0); digitalWrite(EVIL_TOUCH_CLK,LOW); delayMicroseconds(2); }
     digitalWrite(EVIL_TOUCH_CS,HIGH); return v;
   };
-  Serial.println("[XPTRAW] 20s: TOUCHE L'ECRAN. (x,y,z1,z2 ; irq=etat broche IRQ)");
+  Serial.println("[XPTRAW] 20s: TOUCH THE SCREEN. (x,y,z1,z2 ; irq=IRQ pin state)");
   uint32_t t0=millis(); int printed=0;
   while (millis()-t0 < 20000) {
     uint16_t x=rd12(0x90), y=rd12(0xD0), z1=rd12(0xB0), z2=rd12(0xC0);

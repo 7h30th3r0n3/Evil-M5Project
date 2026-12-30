@@ -1,15 +1,15 @@
 // =====================================================================
-// c6ble.h — BLE natif via le C6 (esp-hosted custom RPC).
+// c6ble.h -- Native BLE via C6 (esp-hosted custom RPC).
 //
-// Le P4 ne peut pas faire tourner la stack BT (mempool HCI hote > RAM DMA
-// interne plafonnee ~64KB). Tout le BLE s'execute sur le C6 (NimBLE host+ctrl
-// local, cf. slave/main/evil_ble.c) et dialogue avec le P4 en custom RPC.
+// The P4 cannot run the BT stack (HCI host mempool > internal DMA RAM
+// capped ~64KB). All BLE runs on the C6 (NimBLE host+ctrl local,
+// cf. slave/main/evil_ble.c) and talks to the P4 via custom RPC.
 //
-// Cote P4, ce header reproduit l'API Arduino-BLE utilisee par les features
-// (scan + advertise) : classe AdvDevice facon BLEAdvertisedDevice, callbacks
-// objet facon BLEAdvertisedDeviceCallbacks. Conversion des features = minimale.
+// On the P4 side, this header reproduces the Arduino-BLE API used by
+// features (scan + advertise): AdvDevice class like BLEAdvertisedDevice,
+// object callbacks like BLEAdvertisedDeviceCallbacks. Feature conversion = minimal.
 //
-// IDs RPC (doivent coller a evil_ble.c) :
+// RPC IDs (must match evil_ble.c):
 //   0x4601 SCAN  (P4->C6)   0x4602 ADV (P4->C6)   0x4603 SETMAC (P4->C6)
 //   0x4620 ADVRPT(C6->P4)   0x4621 STATUS (C6->P4)
 // =====================================================================
@@ -54,12 +54,12 @@ struct Uuid {
   bool operator==(const Uuid& o) const { return s == o.s; }
 };
 
-// ---- Adresse facon BLEAddress (MSB-first comme Arduino) ----
+// ---- Address like BLEAddress (MSB-first like Arduino) ----
 struct Addr {
   uint8_t v[6] = {0};   // stocke MSB-first (deja inverse depuis NimBLE LE)
   Addr() {}
   Addr(const uint8_t le[6]) { for (int i=0;i<6;i++) v[i]=le[5-i]; }
-  uint8_t* getNative() { return v; }   // MSB-first, comme BLEAddress (non-const)
+  uint8_t* getNative() { return v; }   // MSB-first, like BLEAddress (non-const)
   const uint8_t* getNative() const { return v; }
   std::string toString() const {
     char b[18];
@@ -82,7 +82,7 @@ public:
   int      getRSSI()        const { return _rssi; }
   Addr     getAddress()     const { return Addr(_mac_le); }
   uint8_t  getAddressType() const { return _addrType; }
-  uint8_t* getPayload()           { return _payload; }       // non-const (comme BLEAdvertisedDevice)
+  uint8_t* getPayload()           { return _payload; }       // non-const (like BLEAdvertisedDevice)
   const uint8_t* getPayload() const { return _payload; }
   size_t   getPayloadLength() const { return _plen; }
 
@@ -128,7 +128,7 @@ public:
   }
 
   // teste si un service-UUID (court "fe2c" ou 128-bit complet) est annonce
-  // dans les listes de service-UUID (AD 0x02/0x03 16-bit, 0x06/0x07 128-bit).
+  // in the service-UUID lists (AD 0x02/0x03 16-bit, 0x06/0x07 128-bit).
   bool isAdvertisingService(const std::string& want) const {
     auto low=[](std::string x){ for(char&c:x) if(c>='A'&&c<='F') c=(char)(c+32); return x; };
     std::string wfull = low(want);
@@ -248,7 +248,7 @@ inline bool advRaw(const uint8_t* data, uint8_t len, const uint8_t* mac6=nullptr
   cmd[2] = (uint8_t)(imin&0xff); cmd[3] = (uint8_t)(imin>>8);
   cmd[4] = (uint8_t)(imax&0xff); cmd[5] = (uint8_t)(imax>>8);
   cmd[6] = mac6 ? 1 : 0;
-  // MAC donnee en MSB-first (API esp_ble_gap) -> inversee en LSB-first pour NimBLE.
+  // MAC given in MSB-first (esp_ble_gap API) -> reversed to LSB-first for NimBLE.
   if (mac6) { for (int i=0;i<6;i++) cmd[7+i] = mac6[5-i]; } else memset(cmd+7, 0, 6);
   cmd[13] = len;
   if (len) memcpy(cmd+14, data, len);
@@ -431,7 +431,7 @@ public:
   }
   // dernier code de statut de chiffrement/pairing (0=ok, -1=timeout, sinon code BLE_HS_*/SM)
   int secureStatus(){ return gdetail::S().encStatus; }
-  // recherche par UUID (lowercase, format comme uuidToStr). nullptr si absent.
+  // search by UUID (lowercase, format like uuidToStr). nullptr if absent.
   const GattSvc* findSvc(const std::string& uuid){
     for (auto& s : services) if (s.uuid==uuid) return &s; return nullptr;
   }
@@ -459,7 +459,7 @@ public:
   bool connected(){ return hdetail::connected(); }
   bool subscribed(){ return hdetail::subscribed(); }
   void sendReport(const uint8_t report[8]){ esp_hosted_send_custom_data(MSG_HID_REPORT, report, 8); }
-  // envoie une touche puis relache (report boot-keyboard 8 octets)
+  // sends a key press then release (boot-keyboard report 8 bytes)
   void sendKey(uint8_t modifier, uint8_t keycode){
     uint8_t r[8]={modifier,0,keycode,0,0,0,0,0}; sendReport(r);
     uint8_t z[8]={0}; sendReport(z);
@@ -551,8 +551,8 @@ inline void deinit(){ uint8_t x=0; esp_hosted_send_custom_data(MSG_DEINIT, &x, 0
 } // namespace C6ESPNOW
 
 namespace C6BLE {
-// Coupe/rallume le controleur BT du C6 (0x4506). Le CCTV coupe le BT pour rendre
-// toute la radio+CPU du C6 au WiFi (le BT toujours-actif regressait le CCTV).
+// Turns off/on the C6 BT controller (0x4506). CCTV turns off BT to give back
+// all C6 radio+CPU to WiFi (always-on BT was regressing CCTV).
 inline void btRadio(bool on){ uint8_t v = on?1:0; esp_hosted_send_custom_data(0x4506u, &v, 1); }
 } // namespace C6BLE
 #endif  // BOARD_TAB5

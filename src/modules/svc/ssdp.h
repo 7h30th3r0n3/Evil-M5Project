@@ -412,7 +412,7 @@ class SsdpPoisonModule : public Module {
         d.text(lay::px(d, 4), y, b);
       }
       d.setText(color::Gray, color::Black, lay::body(d));
-      d.text(lay::px(d, 2), d.height() - lay::px(d, 10), "^v  OK=choisir  BACK");
+      d.text(lay::px(d, 2), d.height() - lay::px(d, 10), "^v  OK=select  BACK");
     } else if (st_ == NAMESRC) {
       d.setText(color::White, color::Black, lay::title(d));
       d.text(lay::px(d, 5), lay::px(d, 20), d.width() < 240 ? "Names from SD?" : "Use SSDPName.txt from SD?");

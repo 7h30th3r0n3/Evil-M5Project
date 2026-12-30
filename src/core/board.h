@@ -81,6 +81,13 @@ void   boardSetShotRedraw(void (*fn)());
 bool   boardReadRect(int x, int y, int w, int h, uint16_t* buf);
 uint32_t boardDirectClearCount(bool reset);   // DIRECT-mode full-screen clears (flicker probe)
 int    boardWidth();
+#if defined(BOARD_PAPERMONO)
+bool   boardSdInserted();   // card detect switch of the microSD slot
+void   boardNfcPower(bool on);   // ST25R3916 reader, on the internal I2C bus
+// Raw access to a chip on that bus. head = the register or opcode bytes sent first.
+bool   boardI2cWrite(uint8_t addr, const uint8_t* head, size_t hn, const uint8_t* data, size_t n);
+bool   boardI2cRead(uint8_t addr, const uint8_t* head, size_t hn, uint8_t* out, size_t n);
+#endif
 int    boardHeight();
 
 // Live brightness (0-100). Weak no-op on boards without a backlight control.

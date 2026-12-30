@@ -70,7 +70,7 @@ inline int buildDhcp(uint8_t* p, const uint8_t* mac, uint8_t msgType, IPAddress 
   return o < 300 ? 300 : o;   // pad to BOOTP min
 }
 
-// #47 "je ne vois pas les DISCOVER dans Wireshark": V2 fired the broadcast without
+// #47 "I don't see the DISCOVERs in Wireshark": V2 fired the broadcast without
 // checking beginPacket()/endPacket() (V1 did check beginPacket). If lwIP refuses the
 // 255.255.255.255 route, write/endPacket are silent no-ops: nothing leaves the device
 // and no error shows. This wrapper verifies both and logs the outcome on serial, so a
@@ -106,7 +106,7 @@ class DhcpStarveModule : public Module {
     // #47 FIX = V1's EXACT cycle (ino:19603 saveCurrentNetworkConfig -> disconnectWiFi ->
     // configureStaticIP -> reconnectWiFi -> udp.begin(68)). The earlier in-place approach
     // (esp_netif_dhcpc_stop + set_ip_info, no disconnect) did NOT make a DISCOVER hit the
-    // wire (user: "je ne vois pas les demandes dans wireshark toujours"): stopping the
+    // wire (user: "I still don't see the requests in wireshark"): stopping the
     // DHCP client after a lease does not release lwIP's port-68 PCB nor re-route the
     // 255.255.255.255 broadcast. V1 instead DISCONNECTS, configures the SAME IP as STATIC
     // (so the reconnected netif never starts a DHCP client -> port 68 free, broadcast

@@ -41,6 +41,9 @@ static int   NSS = EVIL_LORA_NSS, IRQ = EVIL_LORA_IRQ, RST = EVIL_LORA_RST, BUSY
 // TCXO control voltage: 3.0V matches the proven-working cap_lorawan.h RX path on
 // this exact HAT. (V1 src/poison_radio.h used 1.6f; cap_lorawan.h, validated on
 // HW in V2, uses 3.0f, so we follow the proven value.)
+#ifndef EVIL_LORA_LDO
+#define EVIL_LORA_LDO false   // true = LDO regulator, for a board wired without the radio's DC-DC converter
+#endif
 constexpr float TCXO = 3.0f;
 
 // RadioLib's hardware wrapper is the global ::Module (distinct from evil::Module).
@@ -87,7 +90,7 @@ inline bool begin(float freqMHz, float bwKHz, uint8_t sf, uint8_t cr,
   if (!s_sx) { delete s_mod; s_mod = nullptr; return false; }
   if (txPower > 22) txPower = 22;
   if (txPower < -9) txPower = -9;
-  int16_t st = s_sx->begin(freqMHz, bwKHz, sf, cr, syncWord, txPower, preamble, TCXO, false);
+  int16_t st = s_sx->begin(freqMHz, bwKHz, sf, cr, syncWord, txPower, preamble, TCXO, EVIL_LORA_LDO);
   if (st != RADIOLIB_ERR_NONE) { end(); return false; }
   s_sx->setDio2AsRfSwitch(true);
   s_sx->setCurrentLimit(140.0f);

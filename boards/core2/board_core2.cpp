@@ -10,9 +10,26 @@
 // draw through M5.Display, so the module code renders identically. The only real
 // delta from the Cardputer is Input (no keyboard) and the board init/caps/pins.
 #include <M5Unified.h>
-#include <SD.h>
+#include "../core/sd_card.h"
 #include <esp_heap_caps.h>
-#if defined(BOARD_TAB5) && __has_include(<driver/ppa.h>)
+
+// ESP32-P4 family (Tab5, CoreP4X): shared arch guards
+#if defined(BOARD_TAB5) || defined(BOARD_COREP4X)
+  #define EVIL_P4 1
+#endif
+
+#if defined(BOARD_COREP4X)
+  #define ETH_RMII_TX_EN  33
+  #define ETH_RMII_TX0    41
+  #define ETH_RMII_TX1    35
+  #define ETH_RMII_RX0    29
+  #define ETH_RMII_RX1_EN 30
+  #define ETH_RMII_CRS_DV 28
+  #define ETH_RMII_CLK    32
+  #include <ETH.h>
+#endif
+
+#if defined(EVIL_P4) && __has_include(<driver/ppa.h>)
   // ESP32-P4 Pixel Processing Accelerator: hardware scale/rotate/mirror. Used to offload
   // the CCTV MJPEG software upscale (the ~290ms/frame wall at 1280x666). esp_cache_msync
   // writes the CPU-decoded PSRAM sprite back before the PPA DMA reads it (coherency).
@@ -24,6 +41,9 @@
 #include "minimp3_core2.h"       // header-only MP3 decode -> PCM -> M5.Speaker.playRaw
 #include "../core/board.h"
 #include "../core/storage.h"     // settings access (parity with the Cardputer board)
+#if defined(BOARD_PAPERMONO)
+#include "papermono_epd.h"       // e-paper refreshes + touch orientation
+#endif
 
 // ---- Stick input: physical button GPIOs (hardware facts, from the M5 schematics /
 // Bruce board configs). The StickC-Plus family has NO touch and NO keyboard, only a few
@@ -62,6 +82,11 @@ namespace evil {
 // top. Defined once s_input exists.
 static void core2DrawVkbOverlay(lgfx::LGFXBase* g);
 static bool core2OverlayActive();
+#if defined(BOARD_PAPERMONO)
+static PaperMonoEpd s_epd;
+static void core2EpdTick(bool key);   // sends the frames that had to wait for the panel
+static void core2EpdNav(bool enterOrBack);
+#endif
 
 #if EVIL_BTNKBD
 // DIAGNOSTIC button injection: boardStickInject() sets a synthetic button mask that rd() (stick
@@ -107,6 +132,7 @@ class Core2Display : public Display {
 #define EVIL_DRAW(OPC, A,B,C,D,E,F, COL, CALL) \
     if (recording_ && rec(OPC, A,B,C,D,E,F, COL, 0)) return; dirty_ = true; CALL;
   void fillRect(int x, int y, int w, int h, Color c) override {
+    c = ink(c);
     if (x == 0 && y == 0 && w >= M5.Display.width() - 8 && h >= M5.Display.height() - 8) { clear(c); return; }
     EVIL_DRAW(OP_FILLRECT, x,y,w,h,0,0, c, g_->fillRect(x, y, w, h, c))
   }
@@ -116,7 +142,7 @@ class Core2Display : public Display {
   void drawFastHLine(int x, int y, int w, Color c) override { EVIL_DRAW(OP_HLINE, x,y,w,0,0,0, c, g_->drawFastHLine(x, y, w, c)) }
   void drawFastVLine(int x, int y, int h, Color c) override { EVIL_DRAW(OP_VLINE, x,y,h,0,0,0, c, g_->drawFastVLine(x, y, h, c)) }
   void drawRoundRect(int x, int y, int w, int h, int r, Color c) override { EVIL_DRAW(OP_RRECT, x,y,w,h,r,0, c, g_->drawRoundRect(x, y, w, h, r, c)) }
-  void fillRoundRect(int x, int y, int w, int h, int r, Color c) override { EVIL_DRAW(OP_FRRECT, x,y,w,h,r,0, c, g_->fillRoundRect(x, y, w, h, r, c)) }
+  void fillRoundRect(int x, int y, int w, int h, int r, Color c) override { c = ink(c); EVIL_DRAW(OP_FRRECT, x,y,w,h,r,0, c, g_->fillRoundRect(x, y, w, h, r, c)) }
   void drawCircle(int x, int y, int r, Color c) override { EVIL_DRAW(OP_CIRC, x,y,r,0,0,0, c, g_->drawCircle(x, y, r, c)) }
   void fillCircle(int x, int y, int r, Color c) override { EVIL_DRAW(OP_FCIRC, x,y,r,0,0,0, c, g_->fillCircle(x, y, r, c)) }
   void drawTriangle(int x0,int y0,int x1,int y1,int x2,int y2,Color c) override { EVIL_DRAW(OP_TRI, x0,y0,x1,y1,x2,y2, c, g_->drawTriangle(x0,y0,x1,y1,x2,y2,c)) }
@@ -127,6 +153,14 @@ class Core2Display : public Display {
     // scale together via its zoom level, now picked from screen height), and scaling here
     // fought that (text grew but lineH stayed, so menu rows overlapped on the Core2). Module
     // screens that are tuned for 240x135 are relaid out per-module, not by a blunt global scale.
+#if defined(BOARD_PAPERMONO)
+    // The e-paper shows black or white only: gray text on black would break up into dots. Snap the
+    // background to its nearest side and write in the other.
+    // (Same dark colour twice = text used to erase, keep that.)
+    const bool light = epdLight(bg);
+    fg = (light || fg == bg) ? color::Black : color::White;
+    bg = light ? color::White : color::Black;
+#endif
     fg_ = fg; bg_ = bg; size_ = size;
     g_->setTextColor(fg, bg);
     g_->setTextSize(size);
@@ -280,7 +314,7 @@ class Core2Display : public Display {
     if (!s_clearedSinceFlush) s_flushNoClear++;
     s_clearedSinceFlush = false;
     core2DrawVkbOverlay(g_);     // bake the keyboard INTO the frame -> one atomic push, no flicker
-    canvas_.pushSprite(0, 0);
+    pushCanvas();
     dirty_ = false;
     if (transient_) endBuffer();
   }
@@ -289,12 +323,15 @@ class Core2Display : public Display {
   // paint the virtual-keyboard strip on top (nothing drawn by the module can be
   // below it, since the module already ran this frame).
   void present() override {
+#if defined(BOARD_PAPERMONO)
+    Lazy skippable(lazy_);
+#endif
     bool kb = core2OverlayActive();
     // Force a full-screen buffer while the keyboard is up so its frame is pushed
     // atomically (no painting over an already-shown module frame = no flicker).
     if (kb && !buffered_ && !banded_) beginFull();
     if ((banded_ && recording_) || (buffered_ && dirty_)) { flush(); return; }
-    if (buffered_ && kb) { core2DrawVkbOverlay(g_); canvas_.pushSprite(0, 0); return; }  // keep overlay fresh when module isn't dirty
+    if (buffered_ && kb) { core2DrawVkbOverlay(g_); pushCanvas(); return; }  // keep overlay fresh when module isn't dirty
     if (!buffered_ && !banded_ && kb) core2DrawVkbOverlay(&M5.Display);                   // direct fallback
   }
 
@@ -320,9 +357,27 @@ class Core2Display : public Display {
   }
 
   bool isBuffered() const override { return (buffered_ && !permanent_) || banded_; }
-  void setAutoBuffer(bool on) override { if (!permanent_) autoBuf_ = on; skipLogged_ = false; lastTry_ = 0; }
+  void setAutoBuffer(bool on) override {
+#if defined(BOARD_PAPERMONO)
+    if (on) beginPermanent();   // drawing straight to the e-paper refreshes it once per primitive: keep one PSRAM canvas for good
+#endif
+    if (!permanent_) autoBuf_ = on; skipLogged_ = false; lastTry_ = 0;
+  }
+#if defined(BOARD_PAPERMONO)
+  // E-paper: a refresh takes 0.5 s (2 s for a full one) and runs on its own once started, so a frame that
+  // comes too early waits here. Called at every input poll, by the kernel and by blocking module loops.
+  void epdTick(bool key) {
+    if (key) lastKey_ = millis();
+    s_epd.service();
+    if (late_) late_ = !epdPush(true);
+  }
+  void flushLazy() override { Lazy skippable(lazy_); flush(); }
+  void newScreen() override { newScreen_ = true; }
+  void maybeNewScreen(bool on) override { enterAt_ = on ? millis() | 1 : 0; }
+  lgfx::LGFXBase* target() { return g_; }
+#endif
 
-#if defined(BOARD_TAB5)
+#if defined(EVIL_P4)
   // Runtime rotation (Settings / IMU auto-rotate). Any canvas was sized for the old w x h, so drop
   // it (banded or full), rotate the panel (M5GFX rotates touch with it), and re-allocate if the
   // display was buffered. The next draw repaints everything at the new geometry.
@@ -369,6 +424,51 @@ class Core2Display : public Display {
   }
 
  private:
+#if defined(BOARD_PAPERMONO)
+  static bool epdLight(Color c) {
+    return c == kSelected || epdGray((c >> 11) << 3, ((c >> 5) & 0x3F) << 2, (c & 0x1F) << 3) >= 128;
+  }
+  static constexpr Color kSelected = 0x2124;   // dark gray that lists put behind the selected row: inverted here
+  static Color ink(Color c) { return c == kSelected ? color::White : c; }
+
+  struct Lazy { bool& f; Lazy(bool& b) : f(b) { f = true; } ~Lazy() { f = false; } };
+  void pushCanvas() { late_ = !epdPush(lazy_); }
+  // False when the frame has to wait: epdTick() then sends the latest one as soon as it can.
+  bool epdPush(bool lazy) {
+    const uint32_t now = millis();
+    // Endless fast refreshes wear the panel out for good (M5Stack's warning). A module that redraws by
+    // itself gets one every 2 s after a burst of 3, or 4 per second while the user is pressing something.
+    const uint32_t cost = transient_ ? 0 : now - lastKey_ < 3000 ? 250 : 2000;   // transient_ = the menu
+    credit_ += now - creditAt_; creditAt_ = now;
+    if (credit_ > 6000) credit_ = 6000;
+    if (credit_ < cost) return false;
+    if (s_epd.busy()) {
+      if (lazy) return false;
+      s_epd.wait();              // a plain flush() may come right before some blocking work: show it now
+    }
+    s_epd.load((const uint8_t*)canvas_.getBuffer());
+    // SELECT or BACK opened another screen inside a module when over 1.5 % of the picture changes. Measured:
+    // 0.4 % for a screen that updates itself, 2.7 % and more between two screens.
+    if (enterAt_ && (int32_t)(now - enterAt_) < 3000 && s_epd.diff() > PaperMonoEpd::W * PaperMonoEpd::H / 64) newScreen_ = true;
+    enterAt_ = 0;
+    if (!s_epd.changed()) return true;
+    credit_ -= cost;
+    const uint32_t t0 = micros();
+    // The full refresh (2 s, the panel flashes) removes the ghosting. It belongs between two screens, never in
+    // the middle of one, except after 30 light refreshes in a row: M5Stack warns that endless light ones
+    // damage the panel.
+    if (!s_epd.refresh(newScreen_ || s_epd.partials() >= 30)) Serial.println(F("[EPD] panel does not answer"));
+    newScreen_ = false;
+    const uint32_t dt = micros() - t0;
+    s_bandFrames++; s_bandUsSum += dt; if (dt > s_bandUsMax) s_bandUsMax = dt;
+    return true;
+  }
+  bool     lazy_ = false, late_ = false, newScreen_ = false;
+  uint32_t lastKey_ = 0, credit_ = 6000, creditAt_ = 0, enterAt_ = 0;
+#else
+  static Color ink(Color c) { return c; }
+  void pushCanvas() { canvas_.pushSprite(0, 0); }
+#endif
   bool beginFull() {
     const int w = M5.Display.width(), h = M5.Display.height();
     const uint32_t FLOOR = 32u * 1024u;
@@ -573,8 +673,8 @@ class Core2Display : public Display {
 //   CTL actions: DEL -> backspace, CLEAR -> a burst of backspaces, DONE ->
 //   Nav::SELECT (the field's confirm), CANCEL -> Nav::BACK (the field's cancel).
 //   BtnB hold -> BACK.
-#if defined(BOARD_TAB5)
-// Gravity axis -> display rotation for IMU auto-rotate (measured on the Tab5).
+#if defined(EVIL_P4)
+// Gravity axis -> display rotation for IMU auto-rotate (measured on Tab5, placeholder for P4X).
 #ifndef EVIL_ROT_XPOS
 #define EVIL_ROT_XPOS 3
 #define EVIL_ROT_XNEG 1
@@ -587,6 +687,9 @@ class Core2Input : public Input {
   void update() override {
     M5.update();
     uint32_t now = millis();
+#if defined(BOARD_PAPERMONO)
+    core2EpdTick(M5.Touch.getCount() || M5.BtnA.isPressed() || M5.BtnB.isPressed());
+#endif
     pending_ = Nav::NONE;
     pendingChar_ = 0;
     // Drain any queued backspaces (CTL CLEAR) first, one per frame.
@@ -618,7 +721,13 @@ class Core2Input : public Input {
 #endif
 #endif
   }
-  Nav  next() override     { Nav n = pending_; pending_ = Nav::NONE; return n; }
+  Nav  next() override {
+    Nav n = pending_; pending_ = Nav::NONE;
+#if defined(BOARD_PAPERMONO)
+    if (n != Nav::NONE) core2EpdNav(n == Nav::SELECT || n == Nav::BACK);   // some modules read the keys in their own loop
+#endif
+    return n;
+  }
   char nextChar() override { char c = pendingChar_; pendingChar_ = 0; return c; }
   void setTextMode(bool on) override {
     if (on && !textMode_) { page_ = 0; shift_ = false; }   // fresh keyboard on entry
@@ -803,8 +912,12 @@ class Core2Input : public Input {
 
   void navUpdate(uint32_t now) {
     // Buttons: A/C scroll (auto-repeat), B select/back, PWR back.
+#if defined(BOARD_PAPERMONO)
+    if (heldA_.poll(M5.BtnA.isPressed(), now)) { pending_ = Nav::DOWN; return; }   // no third button: lists wrap around
+#else
     if (heldA_.poll(M5.BtnA.isPressed(), now)) { pending_ = Nav::UP;   return; }
     if (heldC_.poll(M5.BtnC.isPressed(), now)) { pending_ = Nav::DOWN; return; }
+#endif
     if (M5.BtnB.wasHold())    { pending_ = Nav::BACK;   return; }
     if (M5.BtnB.wasClicked()) { pending_ = Nav::SELECT; return; }
     if (M5.BtnPWR.wasClicked()) { pending_ = Nav::BACK; return; }
@@ -837,9 +950,9 @@ class Core2Input : public Input {
         pending_ = confirmMode_ ? (tx0_ < (int)M5.Display.width() / 2 ? Nav::LEFT : Nav::RIGHT)
                                 : Nav::SELECT;
       }
-#if defined(BOARD_TAB5)
+#if defined(EVIL_P4)
       // Edge-swipe BACK (Android/iOS style): a rightward swipe that STARTS on the far-left edge =
-      // BACK. The keyboard-less Tab5 otherwise has no touch BACK (only the power button). Gated on
+      // BACK. The keyboard-less P4 devices otherwise have no touch BACK (only the power button). Gated on
       // the start x so a normal mid-screen left/right swipe (menu page / CCTV stream switch) is
       // untouched; the left-edge band is ~1/16 of the width (~80px landscape).
       else if (adx > ady && adx > 48 && dx > 0 && tx0_ <= (int)M5.Display.width() / 16)
@@ -1118,10 +1231,21 @@ static Board        s_board;
 
 static void core2DrawVkbOverlay(lgfx::LGFXBase* g) { s_input.drawOverlay(g); }
 static bool core2OverlayActive() { return s_input.overlayActive(); }
+#if defined(BOARD_PAPERMONO)
+static void core2EpdTick(bool key) { s_display.epdTick(key); }
+static void core2EpdNav(bool enterOrBack) { s_display.maybeNewScreen(enterOrBack); }
+#endif
 
 void boardBegin() {
   auto cfg = M5.config();
+#if defined(BOARD_PAPERMONO)
+  cfg.clear_display = false;     // skip the 4.7 s full refresh: the first frame repaints the whole panel anyway
+#endif
   M5.begin(cfg);                 // M5Unified: Core2 comes up 320x240 landscape (rotation 1)
+#if defined(BOARD_PAPERMONO)
+  const bool epdOk = s_epd.begin();
+  paperMonoFixTouch();
+#endif
   // Coherent sizing: any panel that comes up PORTRAIT (StickC/S3-stick 135x240) is rotated to
   // LANDSCAPE so the 240x135 Cardputer-tuned layout fits (the user's "meme taille d'ecran").
   // Core2/CoreS3 (320x240) are already landscape (w>h) -> untouched.
@@ -1137,16 +1261,18 @@ void boardBegin() {
     if (M5.Display.width() < M5.Display.height()) M5.Display.setRotation(3);
 #endif
   }
-#if defined(BOARD_TAB5)
+#if defined(BOARD_TAB5) && !defined(BOARD_COREP4X)
   // Tab5 (ESP32-P4, 1280x720 MIPI-DSI) comes up landscape so the portrait block above is
   // skipped, but the panel's native "up" is opposite to how the slate is physically held
-  // (USB-C / power edge) -> the user sees the UI upside-down. Flip 180 regardless of the
-  // M5Unified default (self-correcting if a core update changes it). M5GFX rotates touch to
-  // match, so GT911 coordinates follow the display after this.
+  // (USB-C / power edge) -> the user sees the UI upside-down. Flip 180.
+  // CoreP4X (480x480 square) starts at rotation 0 and needs no flip.
   M5.Display.setRotation((M5.Display.getRotation() + 2) & 3);
 #endif
   M5.Display.setTextFont(1);
-#if defined(BOARD_TAB5)
+#if defined(BOARD_PAPERMONO)
+  s_display.beginPermanent();   // everything is drawn in one PSRAM canvas, sent to the panel by s_epd
+#endif
+#if defined(EVIL_P4)
   Serial.setRxBufferSize(16384);   // large RX ring so the ACK-paced C6 OTA stream (c6flashstream) never drops bytes
 #endif
   Serial.begin(115200);
@@ -1206,6 +1332,85 @@ void boardBegin() {
   s_board.pins.sd_miso = 39;
   s_board.pins.sd_mosi = 44;
   s_board.pins.sd_cs   = 42;
+#endif
+#if defined(BOARD_COREP4X)
+  s_board.id = "corep4x";
+  s_board.caps |= CAP_USB_HOST;
+  // CAP_IR disabled: the bit-bang IR uses GPIO register direct writes (GPIO_OUT1_W1TS_REG)
+  // that don't map correctly on ESP32-P4, causing a hang. Needs P4-native RMT driver.
+  s_board.pins.gps_rx = 18; s_board.pins.gps_tx = 16;
+  s_board.pins.gps_alt_rx = -1; s_board.pins.gps_alt_tx = -1;
+  // M5IOE1 GPIO12 = L3B_EN: powers Ethernet PHY, IR, and microSD.
+  // M5.begin() does NOT enable this rail; we must do it before SD.begin().
+  {
+    auto& ioe = M5.getIOExpander(0);
+    constexpr uint8_t L3B_EN = 11;
+    ioe.setHighImpedance(L3B_EN, false);
+    ioe.setDirection(L3B_EN, true);
+    ioe.digitalWrite(L3B_EN, true);
+    delay(50);
+  }
+  s_board.pins.sd_cs = 50; s_board.pins.sd_sck = 10;
+  s_board.pins.sd_miso = 8; s_board.pins.sd_mosi = 7;
+  s_board.pins.ir_tx = 49;
+  s_board.pins.hat_a = 37; s_board.pins.hat_b = 38;
+  // Ethernet IP101GRI: disabled for now (RMII data pins conflict with other peripherals;
+  // the library defaults TX_EN=G49 = IR TX, and the CoreP4X RMII pin map isn't published).
+  // TODO: find the correct RMII data pin map and define ETH_RMII_* before ETH.h.
+#endif
+#if defined(BOARD_PAPERMONO)
+  s_board.id = "papermono";
+  // PaperMono: 3.97" e-paper 480x800 (SSD1677), LoRa SX1262 + NFC ST25R3916 onboard, no HAT or Grove.
+  // The HAT modules drive the Cardputer HAT pins (G14/39/40, G3..G6). Here those are the e-paper data line,
+  // the SX1262 bus, a button and the touch/NFC/LoRa interrupts, so keep these modules off.
+  s_board.caps &= ~(uint32_t)CAP_HAT_BUS;
+  s_board.caps |= CAP_LORA;
+  s_board.caps |= CAP_USB_HOST;
+  // microSD power = M5IOE1 pin 14 (factory firmware: high, then 300 ms). Card detect = pin 1, low when
+  // a card is in. The library counts these pins from 0.
+  {
+    auto& ioe = M5.getIOExpander(0);
+    constexpr uint8_t SD_PWR = 13, SD_DET = 0;
+    ioe.setHighImpedance(SD_PWR, false);
+    ioe.setDirection(SD_PWR, true);
+    // Off first: the expander keeps the card powered across a reset, and a card left in SPI mode or in the
+    // middle of a transfer only comes back with a power cycle. Lines low, or they keep feeding it.
+    for (int pin : { 13, 12, 11, 10, 9, 8 }) { pinMode(pin, OUTPUT); digitalWrite(pin, LOW); }
+    ioe.digitalWrite(SD_PWR, false);
+    delay(100);
+    for (int pin : { 13, 12, 11, 10, 9, 8 }) pinMode(pin, INPUT);
+    ioe.digitalWrite(SD_PWR, true);
+    ioe.setDirection(SD_DET, false);
+    ioe.setPullMode(SD_DET, m5::IOExpander_Base::gpio_pull_t::pull_up);
+    delay(300);
+    Serial.printf("[EPD] init %s\n", epdOk ? "ok" : "FAILED");
+    Serial.printf("[SD] slot: %s\n", ioe.digitalRead(SD_DET) ? "empty" : "card inserted");
+  }
+  // The card sits on the native SD slot (storage.cpp), so the SPI bus is free for the radio.
+  s_board.pins.sd_cs = s_board.pins.sd_sck = s_board.pins.sd_miso = s_board.pins.sd_mosi = -1;
+  s_board.pins.ir_tx = -1;
+  s_board.pins.led   = -1;
+  // LoRa SX1262 (NSS=G41, BUSY=G21, IRQ=G5 set in build.sh). Same power up as the factory firmware:
+  // supply on M5PM1 G2, antenna switch on M5IOE1 pin 2, reset on M5IOE1 pin 10.
+  {
+    auto& pm = M5.Power.M5pm1;
+    pm.setGPIOFunction(m5::M5PM1_Class::gpio2, m5::M5PM1_Class::gpio);
+    pm.setGPIODrive(m5::M5PM1_Class::gpio2, m5::M5PM1_Class::push_pull);
+    pm.setGPIOMode(m5::M5PM1_Class::gpio2, m5::M5PM1_Class::output);
+    pm.setGPIOOutput(m5::M5PM1_Class::gpio2, true);
+    auto& ioe = M5.getIOExpander(0);
+    constexpr uint8_t ANT_SW = 1, LORA_RST = 9;
+    for (uint8_t pin : { ANT_SW, LORA_RST }) { ioe.setHighImpedance(pin, false); ioe.setDirection(pin, true); }
+    ioe.digitalWrite(ANT_SW, true);
+    ioe.digitalWrite(LORA_RST, false); delay(100);
+    ioe.digitalWrite(LORA_RST, true);  delay(20);
+    SPI.begin(39, 40, 38, -1);
+  }
+  // NFC ST25R3916: I2C 0x50 (shared bus G47/G48), IRQ=G6.
+  // No external UART port, and G2 is button A: a UART TX there would fight the button.
+  s_board.pins.gps_rx = -1; s_board.pins.gps_tx = -1;
+  s_board.pins.gps_alt_rx = -1; s_board.pins.gps_alt_tx = -1;
+  s_board.pins.hat_a = -1; s_board.pins.hat_b = -1;
 #endif
 #if EVIL_STICK
   s_board.id = "stick";
@@ -1348,8 +1553,13 @@ void boardGfxBench() {
   Serial.printf("[GFX] %d frames in %lums -> %.1f fps | draw avg %.2fms | push avg %.2fms max %.2fms\n",
                 N, (unsigned long)el, N * 1000.0f / (el ? el : 1), drawUs / 1000.0f / N, pushUs / 1000.0f / N, pushMax / 1000.0f);
 }
+#if defined(BOARD_PAPERMONO)
+void boardDisplaySleep() {}   // the picture holds without power and the panel supply is already off
+void boardDisplayWake()  {}
+#else
 void boardDisplaySleep() { M5.Display.sleep(); }
 void boardDisplayWake()  { M5.Display.wakeup(); }
+#endif
 
 bool boardBootImage(const char* sdPath) {
   if (!sdPath || !SD.exists(sdPath)) return false;
@@ -1362,6 +1572,11 @@ bool boardBootImage(const char* sdPath) {
   size_t got = f.read(buf, sz);
   f.close();
   bool ok = false;
+#if defined(BOARD_PAPERMONO)
+  lgfx::LGFXBase& out = *s_display.target();   // the panel only takes frames from s_epd
+#else
+  auto& out = M5.Display;
+#endif
   if (got == sz) {
     int iw = 0, ih = 0;
     if (jpgDims(buf, sz, iw, ih)) {   // scale a fixed-size startup image to CONTAIN-fit + centre
@@ -1369,12 +1584,15 @@ bool boardBootImage(const char* sdPath) {
       float sc = sa < sb ? sa : sb;
       int dw = (int)(iw * sc + 0.5f), dh = (int)(ih * sc + 0.5f);
       int x = (M5.Display.width() - dw) / 2, y = (M5.Display.height() - dh) / 2;
-      if (x > 0 || y > 0) M5.Display.fillScreen(0);
-      ok = M5.Display.drawJpg(buf, sz, x, y, 0, 0, 0, 0, sc, sc);
+      if (x > 0 || y > 0) out.fillScreen(0);
+      ok = out.drawJpg(buf, sz, x, y, 0, 0, 0, 0, sc, sc);
     } else {
-      ok = M5.Display.drawJpg(buf, sz, 0, 0, M5.Display.width(), M5.Display.height());
+      ok = out.drawJpg(buf, sz, 0, 0, M5.Display.width(), M5.Display.height());
     }
   }
+#if defined(BOARD_PAPERMONO)
+  s_display.flush();
+#endif
   free(buf);
   return ok;
 }
@@ -1399,6 +1617,14 @@ void boardLedOff() {}
 void boardLedBlink(uint8_t, uint8_t, uint8_t, uint16_t) {}
 void boardLedPoll() {}
 
+static void panelRead(int x, int y, int w, int h, uint16_t* buf) {
+#if defined(BOARD_PAPERMONO)
+  s_epd.read(x, y, w, h, buf);
+#else
+  M5.Display.readRect(x, y, w, h, buf);
+#endif
+}
+
 void boardScreenshotDump() {
   int w = M5.Display.width(), h = M5.Display.height();
   static const char HEXD[] = "0123456789abcdef";
@@ -1407,7 +1633,7 @@ void boardScreenshotDump() {
   if (!line || !out) { if (line) free(line); if (out) free(out); Serial.println("SHOT_ERR nomem"); return; }
   Serial.printf("SHOT_BEGIN %d %d\n", w, h);
   for (int y = 0; y < h; ++y) {
-    M5.Display.readRect(0, y, w, 1, line);
+    panelRead(0, y, w, 1, line);
     int p = 0;
     for (int x = 0; x < w; ++x) {
       uint16_t v = line[x];
@@ -1426,14 +1652,38 @@ void boardFrameStats(bool reset) {
     (unsigned long)s_directClears, (unsigned long)s_bufClears, (unsigned long)s_flushes, (unsigned long)s_flushNoClear,
     (unsigned long)s_bandFrames, (unsigned long)s_bandOverflow, (unsigned long)s_recMax,
     s_bandFrames ? s_bandUsSum / 1000.0f / s_bandFrames : 0.0f, s_bandUsMax / 1000.0f);
+#if defined(BOARD_PAPERMONO)
+  Serial.printf("[EPD] partial=%lu full=%lu since_full=%d busy=%d\n", (unsigned long)s_epd.fasts,
+                (unsigned long)s_epd.fulls, s_epd.partials(), s_epd.busy());
+#endif
   if (reset) { s_directClears = s_bufClears = s_flushes = s_flushNoClear = s_bandFrames = s_bandOverflow = 0;
                s_recMax = s_bandUsMax = s_bandUsSum = 0; }
 }
 bool boardReadRect(int x, int y, int w, int h, uint16_t* buf) {
   if (!buf) return false;
-  M5.Display.readRect(x, y, w, h, buf);
+  panelRead(x, y, w, h, buf);
   return true;
 }
+#if defined(BOARD_PAPERMONO)
+bool boardSdInserted() { return !M5.getIOExpander(0).digitalRead(0); }
+void boardNfcPower(bool on) {   // M5IOE1 pin 4 (counted from 0 here)
+  auto& ioe = M5.getIOExpander(0);
+  ioe.setHighImpedance(3, false);
+  ioe.setDirection(3, true);
+  ioe.digitalWrite(3, on);
+}
+bool boardI2cWrite(uint8_t addr, const uint8_t* head, size_t hn, const uint8_t* data, size_t n) {
+  auto& bus = M5.In_I2C;
+  const bool ok = bus.start(addr, false, 400000) && bus.write(head, hn) && (!n || bus.write(data, n));
+  return bus.stop() && ok;
+}
+bool boardI2cRead(uint8_t addr, const uint8_t* head, size_t hn, uint8_t* out, size_t n) {
+  auto& bus = M5.In_I2C;
+  const bool ok = bus.start(addr, false, 400000) && bus.write(head, hn) &&
+                  bus.restart(addr, true, 400000) && bus.read(out, n, true);
+  return bus.stop() && ok;
+}
+#endif
 int boardWidth()  { return M5.Display.width(); }
 int boardHeight() { return M5.Display.height(); }
 

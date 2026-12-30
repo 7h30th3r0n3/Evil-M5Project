@@ -33,6 +33,7 @@ enum Cap : uint32_t {
   CAP_SPEAKER  = 1u << 10,
   CAP_LORA     = 1u << 11,   // SX1262 LoRa radio present (HAT LoRa-1262 cap, or onboard e.g. T-Deck).
                              // Distinct from CAP_HAT_BUS so LoRa shows on the T-Deck without unhiding CC1101/NFC.
+  CAP_ETHERNET = 1u << 12,  // Wired Ethernet PHY (IP101GRI on CoreP4X).
 };
 
 // Per-frame context handed to a module by the Kernel.

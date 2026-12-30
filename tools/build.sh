@@ -270,6 +270,21 @@ case "$BOARD" in
     FQBN="m5stack:esp32:m5stack_tab5:PartitionScheme=custom,PSRAM=enabled"
     BOARDDEF="-DBOARD_TAB5"
     ;;
+  corep4x)
+    # M5Stack CoreP4X = ESP32-P4 (RISC-V) + C6 radio (SDIO) + IP101GRI Ethernet PHY.
+    # 2.64" 480x480 MIPI-DSI, touch CST3530, IMU LSM6DS3TR-C, 3x USB, IR TX/RX.
+    # Same P4 arch as Tab5. Board def in core 3.3.10 (m5stack_corep4x variant).
+    FQBN="m5stack:esp32:m5stack_corep4x:FlashSize=16M,PartitionScheme=custom,PSRAM=enabled"
+    BOARDDEF="-DBOARD_COREP4X -DBOARD_TAB5 -DEVIL_HAS_LFS -DEVIL_CATMENU_ZOOM=1"
+    ;;
+  papermono)
+    # M5Stack PaperMono (C153): ESP32-S3R8 (16MB flash, 8MB OPI PSRAM), 3.97" e-paper 480x800
+    # SSD1677 (monochrome, 4-level grayscale). LoRa SX1262 + NFC ST25R3916 onboard. Touch
+    # FT6336G, 2 buttons (A=G2, B=G3), buzzer, IMU, microSD on the native 4-bit slot.
+    # Backend = boards/core2 (M5Unified). Same S3 arch as Cardputer/CoreS3.
+    FQBN="m5stack:esp32:m5stack_papermono:FlashSize=16M,PartitionScheme=custom,PSRAM=opi"
+    BOARDDEF="-DBOARD_PAPERMONO -DEVIL_HAS_LFS -DEVIL_LORA_NSS=41 -DEVIL_LORA_IRQ=5 -DEVIL_LORA_RST=-1 -DEVIL_LORA_BUSY=21 -DEVIL_LORA_LDO=true"
+    ;;
   cardputer|*)
     FQBN="m5stack:esp32:m5stack_cardputer:FlashSize=8M,PartitionScheme=custom,PSRAM=disabled"
     # EVIL_HAS_LFS: the Cardputer HAS an SD slot, but its 8MB custom table already reserves a 4MB
@@ -334,6 +349,7 @@ LIT="-mtext-section-literals -DARDUINO_USB_CDC_ON_BOOT=0 $BOARDDEF"
 # Tab5: -mtext-section-literals is an Xtensa-only flag (invalid on RISC-V), and the serial console
 # (shot/menu/run/state, c6flashstream) lives on the P4 USB-Serial-JTAG -> CDC on boot must stay on.
 [ "$BOARD" = "tab5" ] && LIT="-DARDUINO_USB_CDC_ON_BOOT=1 $BOARDDEF"
+[ "$BOARD" = "corep4x" ] && LIT="-DARDUINO_USB_CDC_ON_BOOT=1 $BOARDDEF"
 # AWOK Dual C5 (ESP32-C5, RISC-V): same Xtensa-flag exclusion as the Tab5. CDC stays OFF on boot
 # (DAG's AWOK C5 build disables USB-CDC; the serial console is on UART0) -> console via USB-UART.
 case "$BOARD" in generic-awok-c5-*) LIT="-DARDUINO_USB_CDC_ON_BOOT=0 $BOARDDEF";; esac
@@ -348,7 +364,7 @@ INO=$(ls "$ROOT"/*.ino | head -1)
 cp --preserve=timestamps "$INO" "$B/EvilV2.ino"
 [ -d "$ROOT/src" ] && cp -r --preserve=timestamps "$ROOT/src/." "$B/src/"
 # The generic-cardputer HW-test target reuses the boards/generic sources.
-BOARDDIR="$BOARD"; case "$BOARD" in generic-*) BOARDDIR="generic";; cores3|stickc_plus|stickc_plus2|sticks3|corefire|tab5) BOARDDIR="core2";; esac
+BOARDDIR="$BOARD"; case "$BOARD" in generic-*) BOARDDIR="generic";; cores3|stickc_plus|stickc_plus2|sticks3|corefire|tab5|corep4x|papermono) BOARDDIR="core2";; esac
 [ -d "$ROOT/boards/$BOARDDIR" ] && { mkdir -p "$B/src/board"; cp -r --preserve=timestamps "$ROOT/boards/$BOARDDIR/." "$B/src/board/"; }
 # Partition table. Default is the 8MB layout (Cardputer/Core2: 4MB app). The CYD
 # (and other 4MB-flash boards) need a table that fits 4MB, or the bootloader rejects
@@ -391,6 +407,27 @@ CSV
     ;;
   tab5)
     # Tab5 = 16MB flash. 6MB app (P4 build ~3.9MB, room to grow) + large LittleFS + coredump.
+    cat > "$B/partitions.csv" <<CSV
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x600000,
+spiffs,   data, spiffs,  0x610000, 0x9E0000,
+coredump, data, coredump,0xFF0000, 0x10000,
+CSV
+    ;;
+  corep4x)
+    # CoreP4X = 16MB flash (Stamp-P4X module). Same layout as Tab5.
+    cat > "$B/partitions.csv" <<CSV
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x600000,
+spiffs,   data, spiffs,  0x610000, 0x9E0000,
+coredump, data, coredump,0xFF0000, 0x10000,
+CSV
+    ;;
+  papermono)
+    # PaperMono = 16MB flash (read back from the real unit). The app is already 3.9MB, so use the Tab5
+    # layout: 6MB app + large LittleFS + coredump.
     cat > "$B/partitions.csv" <<CSV
 nvs,      data, nvs,     0x9000,   0x5000,
 otadata,  data, ota,     0xe000,   0x2000,

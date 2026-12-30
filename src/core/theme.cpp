@@ -25,6 +25,9 @@ static bool colorFromName(const String& nameIn, Color& out) {
 }
 
 void loadTheme(const char* path) {
+#if defined(BOARD_PAPERMONO)
+  return;   // 1-bit e-paper: a colour theme would hide the selected line, keep the inverted defaults
+#endif
   if (!path || !storage().sdOk()) return;
   String ini;
   if (!storage().readText(path, ini)) return;

@@ -216,7 +216,7 @@ class SipScanModule : public SipBase {
  public:
   const char* name() const override { return "SIP Scanner"; }
  protected:
-  const char* promptFor(int s) override { return s == 0 ? "IP ou CIDR > " : nullptr; }
+  const char* promptFor(int s) override { return s == 0 ? "IP or CIDR > " : nullptr; }
   // Pre-fill the local /24 so a keyboard-less board scans its own subnet with SELECT alone.
   String defaultFor(int s) override {
     if (s != 0) return String();
@@ -372,7 +372,7 @@ class SipFloodModule : public SipBase {
  public:
   const char* name() const override { return "SIP Flooding"; }
  protected:
-  const char* promptFor(int s) override { return s == 0 ? "IP ou CIDR > " : s == 1 ? "Pkts/sec (1-50) > " : nullptr; }
+  const char* promptFor(int s) override { return s == 0 ? "IP or CIDR > " : s == 1 ? "Pkts/sec (1-50) > " : nullptr; }
   void onField(int s, const String& v) override { if (s == 0) tgt_ = v; else pps_ = constrain((int)v.toInt(), 1, 50); }
   bool startRun() override {
     if (tgt_.isEmpty()) { resultMsg_ = "Cancelled"; return false; }
@@ -473,7 +473,7 @@ class SipRingAllModule : public SipBase {
 };
 
 // ============================ SIP TOOLKIT (submenu) =========================
-// User feedback #65-69: "rassembler les SIP dans un menu comme CCTV SIP Toolkit".
+// User feedback #65-69: "group the SIP items in a menu like CCTV SIP Toolkit".
 // One top-level entry that opens a submenu listing the five SIP functions by
 // their exact V1 names. Selecting one REPARENTS the existing module unchanged:
 // we drive its enter()/loop()/exit() lifecycle exactly as the Kernel does

@@ -424,19 +424,20 @@ class EvilTwinModule : public Module {
     d.flush();
   }
 
-  void drawRssiBars(Display& d, int x, int y, int32_t rssi) {
+  void drawRssiBars(Display& d, int x, int y, int32_t rssi, Color fg) {
     int lvl = rssi > -65 ? 4 : rssi > -75 ? 3 : rssi > -85 ? 2 : rssi > -95 ? 1 : 0;
     for (int i = 0; i < 4; ++i) {
       int h = lay::px(d, 3) + i * lay::px(d, 2), bx = x + i * lay::px(d, 3), by = y + (lay::px(d, ROW_H) - lay::px(d, 2)) - h;
-      d.fillRect(bx, by, lay::px(d, 2), h, i < lvl ? color::Green : color::White);
+      lay::signalBar(d, bx, by, lay::px(d, 2), h, i < lvl, color::White, fg);
     }
   }
-  void drawLockIcon(Display& d, int x, int y, bool locked) {
+  void drawLockIcon(Display& d, int x, int y, bool locked, Color fg) {
     if (!locked) return;
-    d.drawRoundRect(x, y + lay::px(d, 2), lay::px(d, 8), lay::px(d, 6), lay::px(d, 1), color::White);
-    d.drawLine(x + lay::px(d, 2), y + lay::px(d, 2), x + lay::px(d, 2), y, color::White);
-    d.drawLine(x + lay::px(d, 5), y + lay::px(d, 2), x + lay::px(d, 5), y, color::White);
-    d.drawLine(x + lay::px(d, 2), y, x + lay::px(d, 5), y, color::White);
+    const Color c = lay::rowInk(color::White, fg);
+    d.drawRoundRect(x, y + lay::px(d, 2), lay::px(d, 8), lay::px(d, 6), lay::px(d, 1), c);
+    d.drawLine(x + lay::px(d, 2), y + lay::px(d, 2), x + lay::px(d, 2), y, c);
+    d.drawLine(x + lay::px(d, 5), y + lay::px(d, 2), x + lay::px(d, 5), y, c);
+    d.drawLine(x + lay::px(d, 2), y, x + lay::px(d, 5), y, c);
   }
   String trunc(Display& d, String s, int maxW) {
     if (maxW <= 0) return String("");
@@ -472,8 +473,8 @@ class EvilTwinModule : public Module {
       d.setText(fg, bg, lay::body(d));
       int metaW = d.textWidth(meta), metaX = listW - metaW - lay::px(d, 2);
       if (metaX < leftPad + iconW + lay::px(d, 6)) metaX = leftPad + iconW + lay::px(d, 6);
-      drawRssiBars(d, leftPad, y, rssi_[i]);
-      drawLockIcon(d, leftPad + lay::px(d, 12), y + lay::px(d, 1), locked_[i]);
+      drawRssiBars(d, leftPad, y, rssi_[i], fg);
+      drawLockIcon(d, leftPad + lay::px(d, 12), y + lay::px(d, 1), locked_[i], fg);
       int textX = leftPad + iconW, maxTextW = metaX - textX - lay::px(d, 2); if (maxTextW < 0) maxTextW = 0;
       float ssidSz = 1.3f * lay::scale(d);
       if (foc) {   // scroll the focused SSID when it overflows (unified AP-list marquee)

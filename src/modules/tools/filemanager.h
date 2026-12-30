@@ -7,7 +7,7 @@
 // (LEFT/RIGHT) under a "File:" header. Device-agnostic: Display/Nav/key/Storage.
 #include <Arduino.h>
 #include <vector>
-#include <SD.h>
+#include "../../core/sd_card.h"
 #include "../../core/module.h"
 #include "../../core/board.h"
 #include "../../core/storage.h"

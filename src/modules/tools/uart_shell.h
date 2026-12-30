@@ -116,7 +116,7 @@ class UartShellModule : public Module {
       d.text(lay::px(d, 6), y, kPins[i].name);
     }
     d.setText(color::DarkGray, color::Black, lay::body(d));
-    d.text(lay::px(d, 4), lay::px(d, 24) + kNPins * lay::px(d, 16) + lay::px(d, 6), d.width() < 240 ? ";/. ENT=ok `=ret" : ";/.=bouger ENT=ok `=retour");
+    d.text(lay::px(d, 4), lay::px(d, 24) + kNPins * lay::px(d, 16) + lay::px(d, 6), d.width() < 240 ? ";/. ENT=ok `=ret" : ";/.=move ENT=ok `=back");
     d.flush();
   }
 
@@ -182,7 +182,7 @@ class UartShellModule : public Module {
     }
     // V1 selectBaudMenu footer: DarkGrey at (4, 16+ROWS*12+2) == (4, 126).
     d.setText(color::DarkGray, color::Black, lay::body(d));
-    d.text(lay::px(d, 4), lay::px(d, 16) + ROWS * lay::px(d, 12) + lay::px(d, 2), d.width() < 240 ? ";/. ENT=ok `=pins" : ";/.=bouger ENT=ok `=pins");
+    d.text(lay::px(d, 4), lay::px(d, 16) + ROWS * lay::px(d, 12) + lay::px(d, 2), d.width() < 240 ? ";/. ENT=ok `=pins" : ";/.=move ENT=ok `=pins");
     d.flush();
   }
 
@@ -200,7 +200,7 @@ class UartShellModule : public Module {
       d.setText(color::White, color::Black, lay::big(d));
       char rb[16]; snprintf(rb, sizeof(rb), "%lu bps", (unsigned long)rate); d.text(lay::px(d, 6), lay::px(d, 26), rb);
       d.setText(color::DarkGray, color::Black, lay::body(d));
-      d.text(lay::px(d, 4), d.height() - lay::px(d, 12), "`=stop  .=suivant");
+      d.text(lay::px(d, 4), d.height() - lay::px(d, 12), "`=stop  .=next");
       d.flush();
 
       Serial1.begin(rate, SERIAL_8N1, rx_, tx_);
@@ -424,7 +424,7 @@ class UartShellModule : public Module {
     // input line
     int iy = H - lay::px(d, 10) - lay::px(d, 12) + lay::px(d, 1);
     d.fillRect(0, iy - lay::px(d, 1), W, lay::px(d, 12), kInpBg);
-    if (tx_ < 0) { d.setText(kRoGrey, kInpBg, lay::body(d)); d.text(lay::px(d, 2), iy + lay::px(d, 1), "[RX only - pas de TX]"); }
+    if (tx_ < 0) { d.setText(kRoGrey, kInpBg, lay::body(d)); d.text(lay::px(d, 2), iy + lay::px(d, 1), "[RX only - no TX]"); }
     else {
       d.setText(color::White, kInpBg, lay::body(d));
       // V1 drew raw "> " + input assuming wrap-off; here print() wraps, so clip to

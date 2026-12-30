@@ -20,15 +20,12 @@ inline void     nfc_cmd(uint8_t c)                  { cmd(c); }
 inline void     nfc_fifo_w(const uint8_t* d, int n) { fifo_w(d, n); }
 inline int      nfc_fifo_r(uint8_t* buf, int maxl)  { return fifo_r(buf, maxl); }
 inline void     nfc_set_tx_len(int nbytes)          { set_tx_len(nbytes); }
-inline void     nfc_select()                        { sel(); }
-inline void     nfc_deselect()                      { desel(); }
 inline NfcCardInfo nfc_activate()                   { return activate(); }
 inline bool     nfc_open()                          { return open(); }
 inline void     nfc_close()                         { close(); }
 
-// V1 used a bool `nfc_opened` and an `SPI*` named `cc_spi`.
+// V1 used a bool `nfc_opened`.
 #define nfc_opened (::evil::nfc_hat::s_opened)
-#define cc_spi     (&SPI)
 
 // --- Ultralight / NTAG write (V1 nfc_ultralight.h ul_write -> V2 ul_write_page) ---
 inline bool ul_write(uint8_t page, const uint8_t* data4) { return ul_write_page(page, data4); }

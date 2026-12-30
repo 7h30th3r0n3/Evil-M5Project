@@ -80,7 +80,7 @@ struct SrvCB : public BLEServerCallbacks {
   void onConnect(BLEServer*) override { s_connected = true; Serial.println(F("[BTK] onConnect")); }           // #45 trace
   void onDisconnect(BLEServer*) override { s_connected = false; Serial.println(F("[BTK] onDisconnect")); }   // #45 trace: connect->disconnect = pairing/bond rejected by host
 };
-// #45: the host connected then dropped at bonding ("detecte comme clavier puis deco").
+// #45: the host connected then dropped at bonding ("detected as keyboard then disconnected").
 // A BLE HID peripheral must ACCEPT the host-initiated pairing (Just Works); without a
 // security callback the stack had no app-side accept for the security request, so the
 // host's bond attempt was refused and it disconnected. Accept it and log the outcome so
@@ -241,7 +241,7 @@ class BtKeyboardModule : public Module {
     sec->setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
     sec->setRespEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
     delete sec;
-    // #45 "connecte puis deco direct": V1 ran on Bluedroid; V2's HID host is NimBLE.
+    // #45 "connects then disconnects right away": V1 ran on Bluedroid; V2's HID host is NimBLE.
     // The BLESecurity wrapper maps ESP_LE_AUTH_BOND to sm_bonding=1 but leaves
     // sm_sc=0 (legacy pairing only). Modern hosts (Android/iOS/Windows) require LE
     // Secure Connections to bond a HID keyboard and drop the link right after connect

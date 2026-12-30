@@ -74,8 +74,8 @@ uint8_t tpms_crc8(const uint8_t* d, int n, uint8_t poly, uint8_t init) {
 #define bit_read(v,b)   (((v) >> (b)) & 1)
 #endif
 
-// Manchester : les valeurs d'enum Flipper (0/2/4/6/8) sont identiques à
-// celles de tpms_man_advance déjà porté dans le .ino => mapping direct.
+// Manchester: Flipper enum values (0/2/4/6/8) are identical to
+// those of tpms_man_advance already ported in the .ino => direct mapping.
 typedef uint8_t ManchesterState;
 typedef uint8_t ManchesterEvent;
 enum { ManchesterStateStart1 = 0, ManchesterStateMid1 = 1,
@@ -104,7 +104,7 @@ typedef struct {
     uint32_t decode_count_bit;
 } SubGhzBlockDecoder;
 
-// Champs génériques décodés (SubGhzBlockGeneric Flipper).
+// Generic decoded fields (SubGhzBlockGeneric Flipper).
 typedef struct {
     const char* protocol_name;
     uint64_t    data;
@@ -119,7 +119,7 @@ typedef struct {
 struct PpDecoderBase; // fwd
 typedef void (*PpRxCallback)(struct PpDecoderBase* base, void* context);
 typedef struct PpDecoderBase {
-    const void*  protocol;   // inutilisé ici
+    const void*  protocol;   // unused here
     PpRxCallback callback;
     void*        context;    // pointe sur le SubGhzBlockGeneric de l'instance
 } SubGhzProtocolDecoderBase;
@@ -129,7 +129,7 @@ static inline void subghz_protocol_blocks_add_bit(SubGhzBlockDecoder* d, uint8_t
     d->decode_count_bit++;
 }
 
-// CRC8 MSB-first (identique à subghz_protocol_blocks_crc8 Flipper).
+// CRC8 MSB-first (identical to subghz_protocol_blocks_crc8 Flipper).
 static inline uint8_t subghz_protocol_blocks_crc8(const uint8_t* msg, size_t n,
                                                   uint8_t poly, uint8_t init) {
     return tpms_crc8(msg, (int)n, poly, init);
@@ -142,7 +142,7 @@ static inline uint8_t subghz_protocol_blocks_get_parity(uint64_t v, uint8_t bits
 static inline uint8_t subghz_protocol_blocks_parity8(uint8_t v) {
     return subghz_protocol_blocks_get_parity(v, 8);
 }
-// CRC16 MSB-first (identique à subghz_protocol_blocks_crc16 Flipper).
+// CRC16 MSB-first (identical to subghz_protocol_blocks_crc16 Flipper).
 static inline uint16_t subghz_protocol_blocks_crc16(const uint8_t* msg, size_t n,
                                                     uint16_t poly, uint16_t init) {
     uint16_t rem = init;
@@ -156,14 +156,14 @@ static inline uint16_t subghz_protocol_blocks_crc16(const uint8_t* msg, size_t n
 #ifndef COUNT_OF
 #define COUNT_OF(x) (sizeof(x) / sizeof((x)[0]))
 #endif
-// Prédicats de timing (protocols_common.h ProtoPirate).
+// Timing predicates (protocols_common.h ProtoPirate).
 static inline bool pp_is_short(uint32_t duration, const SubGhzBlockConst* t) {
     return DURATION_DIFF(duration, t->te_short) < (int32_t)t->te_delta;
 }
 static inline bool pp_is_long(uint32_t duration, const SubGhzBlockConst* t) {
     return DURATION_DIFF(duration, t->te_long) < (int32_t)t->te_delta;
 }
-// Inversion de bits d'une clé (subghz_protocol_blocks_reverse_key Flipper).
+// Bit reversal of a key (subghz_protocol_blocks_reverse_key Flipper).
 static inline uint64_t subghz_protocol_blocks_reverse_key(uint64_t key, uint8_t bit_count) {
     uint64_t reverse = 0;
     for(uint8_t i = 0; i < bit_count; i++)
@@ -197,12 +197,12 @@ static inline ManchesterEvent pp_manchester_event(uint32_t duration, bool level,
     return ManchesterEventReset;
 }
 
-// État de crack crypto on-demand partagé (PSA, Renault V1 HITAG2, …).
+// Shared on-demand crypto crack state (PSA, Renault V1 HITAG2, ...).
 enum { PP_BF_NONE = 0, PP_BF_PSA = 1, PP_BF_RENAULT_V1 = 2 };
 static volatile uint8_t g_pp_bf_kind = PP_BF_NONE;  // type de crack en attente
-static volatile bool    g_pp_bf_ready = false;      // une trame chiffrée attend un crack
+static volatile bool    g_pp_bf_ready = false;      // an encrypted frame is waiting for a crack
 
-// Résultat partagé rempli par le callback quand un décodeur aboutit.
+// Shared result filled by the callback when a decoder succeeds.
 static SubGhzDecoded pp_result;
 static volatile bool pp_found = false;
 static void pp_cb(SubGhzProtocolDecoderBase* base, void* ctx) {
@@ -223,7 +223,7 @@ static void pp_cb(SubGhzProtocolDecoderBase* base, void* ctx) {
 // ─────────────────────────── Shim d'ENCODAGE ───────────────────────────────
 // Les encoders ProtoPirate construisent une onde en LevelDuration via la
 // famille pp_emit. On fournit ces primitives ; l'UI convertit ensuite le
-// LevelDuration[] en pulses int32 signés pour cc_send_raw / cc_send_raw_fsk.
+// LevelDuration[] as signed int32 pulses for cc_send_raw / cc_send_raw_fsk.
 typedef struct { bool level; uint32_t duration; } LevelDuration;
 static inline LevelDuration level_duration_make(bool level, uint32_t us) {
     LevelDuration x; x.level = level; x.duration = us; return x;
@@ -263,7 +263,7 @@ static inline size_t pp_emit_merge(LevelDuration* up, size_t i, size_t cap, bool
     if(i < cap) up[i++] = level_duration_make(level, us);
     return i;
 }
-// Convertit une onde LevelDuration en pulses int32 signés (+ = HIGH, - = LOW)
+// Converts a LevelDuration waveform to signed int32 pulses (+ = HIGH, - = LOW)
 // pour cc_send_raw / cc_send_raw_fsk du firmware. Renvoie le nombre de pulses.
 static inline int pp_ld_to_pulses(const LevelDuration* up, size_t n, int32_t* pulses, int cap) {
     int k = 0;
@@ -275,7 +275,7 @@ static inline int pp_ld_to_pulses(const LevelDuration* up, size_t n, int32_t* pu
 }
 
 // ============================================================================
-//  DÉCODEUR : Subaru  (PWM, 64 bits, préambule + gap/sync)  —  fréq 433.92
+//  DECODER: Subaru  (PWM, 64 bits, preamble + gap/sync)  --  freq 433.92
 //  ProtoPirate protocols/subaru.c (GPLv3)
 // ============================================================================
 static const SubGhzBlockConst subaru_const = {
@@ -439,7 +439,7 @@ static void subaru_feed(void* context, bool level, uint32_t duration) {
 }
 
 // ============================================================================
-//  DÉCODEUR : Kia V2  (Manchester, 53 bits)  —  fréq 315 / 433.92
+//  DECODER: Kia V2  (Manchester, 53 bits)  --  freq 315 / 433.92
 //  ProtoPirate protocols/kia_v2.c (GPLv3)
 // ============================================================================
 static const SubGhzBlockConst kia_v2_const = {
@@ -4300,7 +4300,7 @@ static bool renault_v1_accept_frame(PpDec_renault_v1* instance, uint64_t key_2) 
     }
 
     instance->data_2 = key_2;
-    instance->generic.data_2 = key_2;   // 24-bit key_2 -> propagé via pp_cb pour le crack HITAG2
+    instance->generic.data_2 = key_2;   // 24-bit key_2 -> propagated via pp_cb for HITAG2 crack
     instance->generic.data_count_bit = RENAULT_V1_MIN_COUNT_BIT;
     instance->recovered = 0;
     instance->seed = 0;
@@ -6437,10 +6437,10 @@ static void psa_bf_fill_state_from_buffer(PsaBfState* state, uint8_t* buffer) {
 /* Bounded synchronous brute force. Worst case:
  *   (BF1_END-BF1_START) + (BF2_END-BF2_START) = 0x1000000 + 0x1000000
  *   = 33,554,432 iterations, then returns PSA_BF_STATUS_NOT_FOUND.  */
-// Garde-fou d'intégration Cardputer : la BF PSA fait jusqu'à ~33 M itérations.
-// La lancer inline dans feed() gèlerait l'UI et déclencherait le task-watchdog.
-// Par défaut désactivée (décodage structure + direct-XOR restent instantanés) ;
-// activée uniquement par le cracker on-demand (UI) qui affiche une progression.
+// Cardputer integration guard: PSA BF does up to ~33 M iterations.
+// Running it inline in feed() would freeze the UI and trigger the task-watchdog.
+// Disabled by default (structure decode + direct-XOR remain instant);
+// enabled only by the on-demand cracker (UI) which shows progress.
 static volatile bool g_psa_allow_bf = false;
 
 static void psa_brute_force_run(PsaBfState* state) {
@@ -6463,7 +6463,7 @@ static void psa_brute_force_run(PsaBfState* state) {
             state->status = PSA_BF_STATUS_CANCELLED;
             return;
         }
-        if((counter & 8191U) == 0) { esp_task_wdt_reset(); if((counter & 0xFFFFU) == 0) vTaskDelay(1); } // WDT + cède le CPU (évite starve IDLE0)
+        if((counter & 8191U) == 0) { esp_task_wdt_reset(); if((counter & 0xFFFFU) == 0) vTaskDelay(1); } // WDT + yield CPU (avoids starving IDLE0)
         if((counter & (PSA_BF_PROGRESS_INTERVAL - 1)) == 0) {
             state->progress_current = counter - PSA_CRYPTO_BF1_START;
         }
@@ -6499,7 +6499,7 @@ static void psa_brute_force_run(PsaBfState* state) {
             state->status = PSA_BF_STATUS_CANCELLED;
             return;
         }
-        if((counter & 8191U) == 0) { esp_task_wdt_reset(); if((counter & 0xFFFFU) == 0) vTaskDelay(1); } // WDT + cède le CPU (évite starve IDLE0)
+        if((counter & 8191U) == 0) { esp_task_wdt_reset(); if((counter & 0xFFFFU) == 0) vTaskDelay(1); } // WDT + yield CPU (avoids starving IDLE0)
         if((counter & (PSA_BF_PROGRESS_INTERVAL - 1)) == 0) {
             state->progress_current =
                 (PSA_CRYPTO_BF1_END - PSA_CRYPTO_BF1_START) + (counter - PSA_CRYPTO_BF2_START);
@@ -6671,13 +6671,13 @@ static bool psa_direct_xor_decrypt(PpDec_psa* instance, uint8_t* buffer) {
  * moment feed decides a frame is complete, so a completed frame ends with the
  * generic block populated. Direct-XOR (Type 0x23) is already resolved by
  * psa_handle_decoded_frame; only the 0x36 brute force remains to relocate. */
-// (g_pp_bf_kind / g_pp_bf_ready sont déclarés dans le shim, en amont.)
-static PsaBfState       g_pp_psa_bf;                 // état BF PSA mémorisé
+// (g_pp_bf_kind / g_pp_bf_ready are declared in the shim, above.)
+static PsaBfState       g_pp_psa_bf;                 // PSA BF state saved
 
 static void psa_finalize(PpDec_psa* instance) {
     if(instance->decrypted != 0x50) {
-        // NE PAS cracker inline (jusqu'à ~33 M itérations → gèlerait feed() + watchdog).
-        // On mémorise l'état ; le crack se fera à la demande dans une tâche séparée
+        // DO NOT crack inline (up to ~33 M iterations -> would freeze feed() + watchdog).
+        // We save the state; the crack will be done on-demand in a separate task
         // avec barre de progression + annulation, exactement comme ProtoPirate.
         memset(&g_pp_psa_bf, 0, sizeof(g_pp_psa_bf));
         g_pp_psa_bf.key1_low  = instance->key1_low;
@@ -7223,13 +7223,13 @@ static void psa_feed(void* context, bool level, uint32_t duration) {
  * ==========================================================================*/
 
 
-// ===== ARF decoders (clés embarquées, GPL) =====
+// ===== ARF decoders (embedded keys, GPL) =====
 // ===========================================================================
-// VAG — Flipper-ARF (GPL, clés AUT64 embarquées)
+// VAG -- Flipper-ARF (GPL, embedded AUT64 keys)
 // ---------------------------------------------------------------------------
-// Décodeur VAG (VW/Audi/Seat/Skoda) porté depuis Flipper-ARF (GPL).
-// Crypto AUT64 + clés packées EMBARQUÉES dans la source — aucun keystore
-// externe, entièrement portable. Encodeur / serialize / get_string retirés.
+// VAG decoder (VW/Audi/Seat/Skoda) ported from Flipper-ARF (GPL).
+// Crypto AUT64 + packed keys EMBEDDED in the source -- no keystore
+// external, fully portable. Encoder / serialize / get_string removed.
 // S'appuie sur le shim ProtoPirate (SubGhzBlock*, manchester_advance, pp_cb…).
 // ===========================================================================
 
@@ -8042,7 +8042,7 @@ static void vag_feed(void* context, bool level, uint32_t duration) {
  * ------------------------------------------------------------------------- */
 
 /* ============================================================================
- * Kia V3/V4 — Flipper-ARF (GPL, clé embarquée)
+ * Kia V3/V4 — Flipper-ARF (GPL, embedded key)
  *
  * KeeLoq simple-learning rolling code. The manufacturer key (KIA_MF_KEY) and
  * the KeeLoq decrypt primitive are embedded in-source — no external keystore.
@@ -8280,7 +8280,7 @@ static void kia_v3v4_feed(void* context, bool level, uint32_t duration) {
 }
 
 /* ============================================================================
- * Kia V5 — Flipper-ARF (GPL, clé embarquée)
+ * Kia V5 — Flipper-ARF (GPL, embedded key)
  *
  * Manchester-coded 67-bit rolling frame. The keystore (kia_v5_keystore_bytes)
  * feeding the mixer decode is embedded in-source — no external keystore.
@@ -8514,7 +8514,7 @@ static void kia_v5_feed(void* context, bool level, uint32_t duration) {
 }
 
 /* ============================================================================
- * Kia V6 — Flipper-ARF (GPL, clé embarquée)
+ * Kia V6 — Flipper-ARF (GPL, embedded key)
  *
  * Manchester-coded 144-bit AES-128 frame. The AES S-boxes and the AES key
  * (derived from embedded keystore constants in kia_v6_get_aes_key) are all
@@ -9009,7 +9009,7 @@ static void kia_v6_feed(void* context, bool level, uint32_t duration) {
 
 // ===== ProtoPirate encoders (GPLv3) =====
 
-// Alias consts décode <- noms d'origine référencés par les encoders
+// Alias decode consts <- original names referenced by encoders
 #define subghz_protocol_subaru_const subaru_const
 #define kia_protocol_v2_const kia_v2_const
 // ============================================================================
@@ -11125,10 +11125,10 @@ static uint32_t rv1_bf_seed(void) {
  * ====================================================================== */
 
 // ============================================================================
-//  Cracker crypto on-demand (modèle thread ProtoPirate)
-//  Le décodeur flague g_pp_bf_ready / g_pp_bf_kind ; l'UI lance le balayage
-//  dans une tâche séparée (core 0) avec barre de progression + annulation.
-//  La boucle BF nourrit le watchdog et cède le CPU (voir psa_brute_force_run).
+//  On-demand crypto cracker (ProtoPirate thread model)
+//  The decoder flags g_pp_bf_ready / g_pp_bf_kind; the UI launches the sweep
+//  in a separate task (core 0) with progress bar + cancellation.
+//  The BF loop feeds the watchdog and yields the CPU (see psa_brute_force_run).
 // ============================================================================
 static TaskHandle_t g_bf_task = nullptr;
 static volatile bool g_bf_running = false;
@@ -11148,7 +11148,7 @@ static void pp_bf_task(void* arg) {
     g_bf_task = nullptr;
     vTaskDelete(nullptr);
 }
-// Dispo crack : PSA flagué par le décodeur, Renault V1 armé par l'UI (via setup).
+// Available cracks: PSA flagged by the decoder, Renault V1 armed by the UI (via setup).
 static bool pp_bf_available() { return g_pp_bf_ready && g_pp_bf_kind != PP_BF_NONE; }
 static void pp_bf_start() {
     if(g_bf_running || g_pp_bf_kind == PP_BF_NONE) return;
@@ -11160,14 +11160,14 @@ static void pp_bf_cancel() {
     else if(g_pp_bf_kind == PP_BF_RENAULT_V1) g_rv1_bf.cancel = 1;
 }
 static bool     pp_bf_is_running() { return g_bf_running; }
-// Accessors kind-aware (mêmes valeurs de status : IDLE0/RUN1/FOUND2/NF3/CANC4)
+// Kind-aware accessors (same status values: IDLE0/RUN1/FOUND2/NF3/CANC4)
 static uint8_t  pp_bf_status()   { return g_pp_bf_kind == PP_BF_RENAULT_V1 ? rv1_bf_status()   : g_pp_psa_bf.status; }
 static uint32_t pp_bf_progress() { return g_pp_bf_kind == PP_BF_RENAULT_V1 ? rv1_bf_progress() : g_pp_psa_bf.progress_current; }
 static uint32_t pp_bf_total()    { return g_pp_bf_kind == PP_BF_RENAULT_V1 ? rv1_bf_total()    : g_pp_psa_bf.progress_total; }
 static uint32_t pp_bf_serial()   { return g_pp_bf_kind == PP_BF_RENAULT_V1 ? rv1_bf_serial()   : g_pp_psa_bf.decrypted_serial; }
 static uint32_t pp_bf_counter()  { return g_pp_bf_kind == PP_BF_RENAULT_V1 ? rv1_bf_counter()  : g_pp_psa_bf.decrypted_counter; }
 static uint8_t  pp_bf_button()   { return g_pp_bf_kind == PP_BF_RENAULT_V1 ? rv1_bf_button()   : g_pp_psa_bf.decrypted_button; }
-// Arme un crack Renault V1 depuis une trame décodée (appelé par l'UI sur K).
+// Arms a Renault V1 crack from a decoded frame (called by the UI on K).
 static bool pp_bf_arm_renault(uint64_t data, uint64_t data_2, uint32_t serial, uint8_t btn, uint16_t cnt) {
     if(!rv1_bf_setup(data, (uint32_t)data_2, serial, btn, cnt)) return false;
     g_pp_bf_kind = PP_BF_RENAULT_V1;
@@ -11177,7 +11177,7 @@ static bool pp_bf_arm_renault(uint64_t data, uint64_t data_2, uint32_t serial, u
 static void pp_bf_clear() { g_pp_bf_ready = false; g_pp_bf_kind = PP_BF_NONE; }
 
 
-// ===== Encoders supplémentaires (ProtoPirate + Flipper-ARF) =====
+// ===== Additional encoders (ProtoPirate + Flipper-ARF) =====
 
 // --- pp_enc_honda.h ---
 /* ======================================================================
@@ -14820,9 +14820,9 @@ static size_t vag_enc_next(
  * ====================================================================== */
 
 // ============================================================================
-//  Dispatcher d'ENCODAGE — génère le PROCHAIN code rolling (compteur+1)
+//  ENCODING dispatcher -- generates the NEXT rolling code (counter+1)
 //  et le convertit en pulses int32 pour cc_send_raw / cc_send_raw_fsk.
-//  Renvoie 0 si pas d'encoder / clé requise (ex. Renault V1 HITAG2).
+//  Returns 0 if no encoder / key required (e.g. Renault V1 HITAG2).
 // ============================================================================
 typedef size_t (*pp_enc_fn)(uint32_t, uint8_t, uint32_t, LevelDuration*, size_t);
 struct PpEncoderReg { const char* name; pp_enc_fn enc_next; bool is_fsk; };
@@ -14833,7 +14833,7 @@ static PpEncoderReg pp_encoders[] = {
     { "Kia V7",     kia_v7_enc_next,     kia_v7_enc_is_fsk },
     { "Ford V0",    ford_v0_enc_next,    ford_v0_enc_is_fsk },
     { "Fiat V0",    fiat_v0_enc_next,    fiat_v0_enc_is_fsk },   // replay only (pas de cipher)
-    { "Renault V1", renault_v1_enc_next, renault_v1_enc_is_fsk },// 0 sans clé/seed HITAG2
+    { "Renault V1", renault_v1_enc_next, renault_v1_enc_is_fsk },// 0 without HITAG2 key/seed
     { "Kia V0",      kia_v0_enc_next,      kia_v0_enc_is_fsk },
     { "Ford V1",     ford_v1_enc_next,     ford_v1_enc_is_fsk },
     { "Ford V2",     ford_v2_enc_next,     ford_v2_enc_is_fsk },
@@ -14858,7 +14858,7 @@ static bool pp_name_eq(const char* enc, const char* proto) {
     if(strncmp(proto, enc, le) == 0 && strcmp(proto + le, " (crack)") == 0) return true;
     return false;
 }
-// Nom fonctionnel du bouton par protocole (porté des <proto>_get_button_name de
+// Functional button name per protocol (ported from <proto>_get_button_name of
 // ProtoPirate). Retourne NULL si inconnu -> l'appelant affiche le code brut.
 // Kia V2-V6 / PSA / Scher-Khan / StarLine n'ont pas de mapping (code brut).
 static const char* pp_button_name(const char* proto, uint8_t btn) {
@@ -14888,7 +14888,7 @@ static const char* pp_button_name(const char* proto, uint8_t btn) {
 
 static bool pp_has_encoder(const char* proto) {
     if(!proto) return false;
-    // Renault V1 : re-émission possible uniquement après crack de la seed HITAG2.
+    // Renault V1: re-emission possible only after cracking the HITAG2 seed.
     if(strstr(proto, "Renault V1")) return rv1_bf_found();
     for(int i = 0; i < PP_NUM_ENCODERS; i++)
         if(pp_name_eq(pp_encoders[i].name, proto)) return true;
@@ -14897,12 +14897,12 @@ static bool pp_has_encoder(const char* proto) {
 static int pp_encode_next(const char* proto, uint32_t serial, uint8_t btn, uint32_t cnt,
                           int32_t* pulses, int cap, bool* is_fsk) {
     if(!proto) return 0;
-    // Scratch d'émission 16 KB alloué A LA DEMANDE : jamais résident au boot
-    // (RAM critique au démarrage), présent seulement le temps d'un TX puis libéré.
+    // TX scratch 16 KB allocated ON DEMAND: never resident at boot
+    // (RAM critical at startup), present only during a TX then freed.
     LevelDuration* up = (LevelDuration*)malloc(2048 * sizeof(LevelDuration));
     if(!up) return 0;
     int result = 0;
-    // Renault V1 : next-code possible seulement si la seed HITAG2 a été crackée.
+    // Renault V1: next-code only possible if the HITAG2 seed has been cracked.
     // (matche "Renault V1" ET "Renault V1 (crack)")
     if(strstr(proto, "Renault V1") && rv1_bf_found()) {
         size_t n = renault_v1_enc_next_with_seed(serial, btn, cnt, rv1_bf_seed(), up, 2048);

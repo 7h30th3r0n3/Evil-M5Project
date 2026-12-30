@@ -34,7 +34,9 @@ inline float scale(Display& d) {
   // lay::body/title at this scale; sub-1.0 made them unreadable. Keep module text at >=1.0 and let
   // the catmenu use its OWN smaller scale (catmenu.h, EVIL_SMALL_UI) so only the dense menu shrinks.
   if (s < 1.0f) s = 1.0f;
-#if defined(BOARD_TAB5)
+#if defined(BOARD_COREP4X)
+  if (s > 1.5f) s = 1.5f;   // CoreP4X 480x480: 2.0 is too big for the square panel; 1.5 gives denser, legible UI
+#elif defined(BOARD_TAB5)
   if (s > 4.5f) s = 4.5f;   // Tab5 720px -> 5.33; cap at 4.5 so the 240x135-tuned UI is legible on the big slate
 #else
   if (s > 2.2f) s = 2.2f;
@@ -158,6 +160,24 @@ inline int listRows(Display& d, bool withHeader = true, bool withFooter = true) 
   int rh = rowH(d);
   int n = (d.height() - top - bot) / (rh > 0 ? rh : 1);
   return n < 1 ? 1 : n;
+}
+
+// Colour of an icon drawn on a list row. E-paper shows black and white only: there an icon takes the colour of
+// the row's text, or it would vanish on the white selected row.
+inline Color rowInk(Color c, Color rowText) {
+#if defined(BOARD_PAPERMONO)
+  (void)c; return rowText;
+#else
+  (void)rowText; return c;
+#endif
+}
+
+// One bar of a signal meter. Lit or not is a matter of colour, except on e-paper: an unlit bar is a stub there.
+inline void signalBar(Display& d, int x, int y, int w, int h, bool lit, Color unlit, Color rowText) {
+#if defined(BOARD_PAPERMONO)
+  if (!lit) { y += h - px(d, 1); h = px(d, 1); }
+#endif
+  d.fillRect(x, y, w, h, rowInk(lit ? color::Green : unlit, rowText));
 }
 
 }  // namespace lay

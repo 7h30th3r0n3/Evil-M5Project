@@ -159,6 +159,7 @@ class SdCardDlModule : public Module {
   void draw(Display& d) {
     const int W = d.width(), H = d.height();
     const float s = (H < 150) ? 1.0f : (H < 230 ? 1.4f : 1.7f);   // font scale by panel height
+    const float fine = W < 480 ? 1.0f : s;   // small print: grows only where the line still fits
     const int pad = (int)(5 * s), hb = (int)(16 * s);
     // Known-good palette (same values the menu/theme use, so they render true on every panel incl. the
     // T-Pager's 8bpp canvas): Black bg, dark-grey card/bar, theme taskbar header, Orange accent.
@@ -202,7 +203,7 @@ class SdCardDlModule : public Module {
       d.setText(color::White, color::Red, s * 1.1f); d.text(cx - (int)(4 * s), cy - (int)(6 * s), "!");
       d.setText(color::White, BG, s);
       d.text((W - d.textWidth(msg_.c_str())) / 2, cy + (int)(18 * s), msg_.c_str());
-      d.setText(color::DarkGray, BG, 1.0f); d.text(pad, H - (int)(13 * s), "BACK to exit");
+      d.setText(color::DarkGray, BG, fine); d.text(pad, H - (int)(13 * s), "BACK to exit");
       d.flush(); return;
     }
 
@@ -241,11 +242,11 @@ class SdCardDlModule : public Module {
         d.fillRoundRect(pad, fy, bw, fbh, fbh / 2, BAR);
         int ffw = (bw - 2) * fpct / 100;
         if (ffw > 2) d.fillRoundRect(pad + 1, fy + 1, ffw, fbh - 2, (fbh - 2) / 2, color::Cyan);
-        d.setText(color::DarkGray, BG, 1.0f);
+        d.setText(color::DarkGray, BG, fine);
         snprintf(l, sizeof l, W < 240 ? "%d/%d KB (%d left)" : "file %d/%d KB  (%d KB left)", curGot_ / 1024, curTotal_ / 1024, (curTotal_ - curGot_) / 1024);
         d.text(pad, fy + fbh + (int)(2 * s), l);
       } else if (curGot_ > 0) {                  // chunked / unknown length
-        d.setText(color::DarkGray, BG, 1.0f);
+        d.setText(color::DarkGray, BG, fine);
         snprintf(l, sizeof l, W < 240 ? "%d KB (unknown)" : "file %d KB (size unknown)", curGot_ / 1024);
         d.text(pad, fy, l);
       }
@@ -257,10 +258,10 @@ class SdCardDlModule : public Module {
       d.setText(color::Green, BG, s);
       snprintf(l, sizeof l, "DONE  %d ok / %d err", ok_, err_);
       d.text(pad, H - (int)(26 * s), l);
-      d.setText(color::DarkGray, BG, 1.0f); d.text(pad, H - (int)(13 * s), "SELECT / BACK to exit");
+      d.setText(color::DarkGray, BG, fine); d.text(pad, H - (int)(13 * s), "SELECT / BACK to exit");
     } else {
       float kbs = el > 300 ? (bytes_ / 1024.0f) / (el / 1000.0f) : 0;
-      d.setText(color::DarkGray, BG, 1.0f);
+      d.setText(color::DarkGray, BG, fine);
       snprintf(l, sizeof l, "%.0f KB/s  retries:%d", kbs, retries_);
       d.text(pad, H - (int)(13 * s), l);
     }

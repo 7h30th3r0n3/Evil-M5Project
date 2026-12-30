@@ -87,6 +87,7 @@ class WifiScanDeepModule : public Module {
     Display& d = ctx.display;
     const int W = d.width(), H = d.height();
     const float s = (H < 150) ? 1.0f : (H < 230 ? 1.4f : 1.7f);
+    const float fine = W < 480 ? 1.0f : s;   // small print: grows only where the line still fits
     const int hb = (int)(16 * s), pad = (int)(5 * s), rh = (int)(15 * s);
     d.clear(color::Black);
     d.fillRect(0, 0, W, hb, theme().taskbarBg);
@@ -120,7 +121,7 @@ class WifiScanDeepModule : public Module {
     // footer: estimated duration (~ passes * ~14 channels * dwell)
     float est = passes_ * 14 * dwell_ / 1000.0f;
     snprintf(v, sizeof v, "~%.0fs  UP/DN pick  L/R adjust", est);
-    d.setText(color::DarkGray, color::Black, 1.0f); d.text(pad, H - (int)(12 * s), v);
+    d.setText(color::DarkGray, color::Black, fine); d.text(pad, H - (int)(12 * s), v);
     d.flush();
   }
 
@@ -202,6 +203,7 @@ class WifiScanDeepModule : public Module {
     Display& d = ctx.display;
     const int W = d.width(), H = d.height();
     const float s = (H < 150) ? 1.0f : (H < 230 ? 1.4f : 1.7f);
+    const float fine = W < 480 ? 1.0f : s;   // small print: grows only where the line still fits
     const int hb = (int)(16 * s), pad = (int)(5 * s);
     d.clear(color::Black);
     d.fillRect(0, 0, W, hb, theme().taskbarBg);
@@ -215,13 +217,13 @@ class WifiScanDeepModule : public Module {
     int fw = (bw - 2) * pct / 100; if (fw > 2) d.fillRoundRect(pad + 1, by + 1, fw, bh - 2, (bh - 2) / 2, color::Green);
     char l[48];
     snprintf(l, sizeof l, "Pass %d/%d", pass_ > passes_ ? passes_ : pass_, passes_);
-    d.setText(color::White, 0x4208, s < 1.3f ? 1.0f : 1.2f); d.text((W - d.textWidth(l)) / 2, by + (bh - (int)(8 * s)) / 2, l);
+    d.setText(color::White, 0x4208, W >= 480 ? s : s < 1.3f ? 1.0f : 1.2f); d.text((W - d.textWidth(l)) / 2, by + (bh - (int)(8 * s)) / 2, l);
 
     d.setText(color::Cyan, color::Black, s);
     snprintf(l, sizeof l, "Found: %d networks", found_); d.text(pad, by + bh + pad, l);
-    d.setText(color::DarkGray, color::Black, s < 1.3f ? 1.0f : 1.2f);
+    d.setText(color::DarkGray, color::Black, W >= 480 ? s : s < 1.3f ? 1.0f : 1.2f);
     snprintf(l, sizeof l, "+%d new last pass", lastPassNew_); d.text(pad, by + bh + pad + (int)(14 * s), l);
-    d.setText(color::DarkGray, color::Black, 1.0f); d.text(pad, H - (int)(12 * s), scanBusy_ ? "scanning...  BACK cancels" : "BACK cancels");
+    d.setText(color::DarkGray, color::Black, fine); d.text(pad, H - (int)(12 * s), scanBusy_ ? "scanning...  BACK cancels" : "BACK cancels");
     d.flush();
   }
 
@@ -229,6 +231,7 @@ class WifiScanDeepModule : public Module {
     Display& d = ctx.display;
     const int W = d.width(), H = d.height();
     const float s = (H < 150) ? 1.0f : (H < 230 ? 1.4f : 1.7f);
+    const float fine = W < 480 ? 1.0f : s;   // small print: grows only where the line still fits
     const int hb = (int)(16 * s), pad = (int)(5 * s);
     d.clear(color::Black);
     d.fillRect(0, 0, W, hb, theme().taskbarBg);
@@ -239,9 +242,9 @@ class WifiScanDeepModule : public Module {
     d.setText(color::Black, color::Green, s * 1.1f); d.text(cx - (int)(3 * s), cy - (int)(6 * s), "v");
     char l[48]; snprintf(l, sizeof l, "%d networks found", found_);
     d.setText(color::White, color::Black, s); d.text((W - d.textWidth(l)) / 2, cy + (int)(18 * s), l);
-    d.setText(color::DarkGray, color::Black, s < 1.3f ? 1.0f : 1.2f);
+    d.setText(color::DarkGray, color::Black, W >= 480 ? s : s < 1.3f ? 1.0f : 1.2f);
     d.text((W - d.textWidth("in Select Network")) / 2, cy + (int)(32 * s), "in Select Network");
-    d.setText(color::DarkGray, color::Black, 1.0f); d.text(pad, H - (int)(12 * s), "SELECT / BACK to exit");
+    d.setText(color::DarkGray, color::Black, fine); d.text(pad, H - (int)(12 * s), "SELECT / BACK to exit");
     d.flush();
   }
 };

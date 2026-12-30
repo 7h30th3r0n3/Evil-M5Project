@@ -5,7 +5,7 @@
 #include <esp_sleep.h>
 #include <esp_heap_caps.h>
 #include <esp_system.h>
-#include <SD.h>
+#include "sd_card.h"
 #include <esp_netif.h>
 #include <lwip/etharp.h>
 #include <lwip/ip_addr.h>
@@ -287,7 +287,9 @@ static void bootSplash(Display& d, bool sdOk) {
   // (Tab5, 720px) that leaves the splash tiny in the top corner, so scale the font + Y by
   // the panel height. ss==1.0 on every other board -> the literal coords are byte-identical.
   d.clear(color::Black);
-#if defined(BOARD_TAB5)
+#if defined(BOARD_COREP4X)
+  float ss = (float)d.height() / 135.0f; if (ss < 1.0f) ss = 1.0f; if (ss > 1.3f) ss = 1.3f;
+#elif defined(BOARD_TAB5)
   float ss = (float)d.height() / 135.0f; if (ss < 1.0f) ss = 1.0f; if (ss > 4.5f) ss = 4.5f;
 #elif defined(EVIL_SMALL_UI)
   const float ss = 0.7f;   // AWOK Mini 128x128: the 135px-tuned splash (size 1.5) overflows -> shrink to fit
@@ -457,7 +459,11 @@ void Kernel::begin() {
   bool sd = storage().begin();   // SD + NVS; modules use this for files/config
   loadConfigFromSD();            // mirror /evil/config/config.txt into config + apply HW
 #if defined(BOARD_TAB5)
-  boardSetRotation(storage().cfgInt("screen_rotation", 3));   // user orientation (Settings)
+#if defined(BOARD_COREP4X)
+  boardSetRotation(storage().cfgInt("screen_rotation", 0));
+#else
+  boardSetRotation(storage().cfgInt("screen_rotation", 3));
+#endif
 #endif
   { String tp = storage().cfgStr("selectedTheme", "/evil/theme.ini"); loadTheme(tp.c_str()); }  // V1 restoreThemeParameters
   // V1 setup() order: draw the startup IMAGE + title/message FIRST, while the heap is
@@ -1870,11 +1876,13 @@ static Nav pollSerial(int& runReq) {
 }
 
 void Kernel::drawMenu() {
+  board().display->newScreen();
   if (s_menu) s_menu->draw();
 }
 
 void Kernel::runModule(int index, const char* launchArg) {
   Display& d = *board().display;
+  d.newScreen();
   d.setTransientBuffer(false);   // modules keep their canvas across frames
   d.endBuffer();   // free the menu's off-screen canvas before the module gets the heap
   s_launchArg = launchArg ? launchArg : "";   // visible via kernelLaunchArg() in enter()
@@ -1957,6 +1965,7 @@ void Kernel::runModule(int index, const char* launchArg) {
     int rq; Nav sn = pollSerial(rq);
     if (sn != Nav::NONE) ctx.nav = sn;   // serial can drive/exit a module too
     if (s_webNav != Nav::NONE) { ctx.nav = s_webNav; s_webNav = Nav::NONE; }  // /nav-input remote
+    if (ctx.nav != Nav::NONE) d.maybeNewScreen(ctx.nav == Nav::SELECT || ctx.nav == Nav::BACK);
     kernelPumpBackground();   // keep the global captive portal answering while in a module
     if (s_forceHome) { s_forceHome = false; break; }   // 'home' serial cmd: unconditional exit
     if (m.loop(ctx) == Tick::DONE) break;
@@ -2204,10 +2213,12 @@ void Kernel::loop() {
     if (r >= 0 && r < s_count) { runModule(r); lastAct = millis(); }
   }
   // Marquee tick: scroll the selected menu label if it overflows (categorized menu only).
+#if !defined(BOARD_PAPERMONO)   // e-paper: a scrolling label would refresh the panel non-stop
   if (s_menu && s_activeModule == nullptr && !s_menu->searching()) {
     static uint32_t lastMarq = 0;
     if (millis() - lastMarq > 110) { lastMarq = millis(); s_menu->tick(); }
   }
+#endif
   // Live taskbar: the top bar (Sta softAP clients, Pwd captured creds, P: portal, C: uplink, battery)
   // all change on their own while the user sits at the menu. Repaint JUST the taskbar strip directly
   // to the panel every 500ms -- not the whole menu. At the menu the display's transient canvas is
@@ -2220,7 +2231,9 @@ void Kernel::loop() {
     Display& tbd = *board().display;
     if (millis() - lastTbChk > 500 && !tbd.isBuffered()) {
       lastTbChk = millis();
-      drawTaskbarIfChanged(tbd);   // paints the top strip ONLY when Sta/Pwd/P/C/battery changed (no periodic flicker)
+      // paints the top strip ONLY when Sta/Pwd/P/C/battery changed (no periodic flicker). The flush matters
+      // only on a permanent canvas (PaperMono, P4 after a video): drawing direct, it does nothing.
+      if (drawTaskbarIfChanged(tbd)) tbd.flushLazy();
     }
   }
 #if defined(BOARD_TAB5)

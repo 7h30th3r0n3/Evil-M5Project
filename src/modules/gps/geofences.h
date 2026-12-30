@@ -101,7 +101,7 @@ class GeofencesModule : public Module {
     d.drawCircle(cx, cy, Rr, color::DarkGray); d.drawCircle(cx, cy, Rr / 2, 0x4208); d.fillCircle(cx, cy, lay::px(d, 2), color::White);
     int sy = cy + Rr + lay::px(d, 2); { int smax = H - lay::px(d, 9); if (sy > smax) sy = smax; }   // keep the bottom "S" label on-screen (short panels)
     d.setText(color::DarkGray, color::Black, lay::body(d)); d.text(cx - lay::px(d, 3), cy - Rr - lay::px(d, 9), "N"); d.text(cx - lay::px(d, 3), sy, "S"); d.text(cx + Rr + lay::px(d, 3), cy - lay::px(d, 3), "E"); d.text(cx - Rr - lay::px(d, 9), cy - lay::px(d, 3), "O");
-    if (!fix) { d.setText(color::White, color::Black, lay::body(d)); d.text(lay::px(d, 6), lay::px(d, 40), W < 240 ? "Attente fix GPS" : "En attente de fix GPS..."); d.text(lay::px(d, 6), H - lay::px(d, 10), ";/.=zone  DEL=back"); d.flush(); return Tick::CONTINUE; }
+    if (!fix) { d.setText(color::White, color::Black, lay::body(d)); d.text(lay::px(d, 6), lay::px(d, 40), W < 240 ? "Waiting GPS fix" : "Waiting for a GPS fix..."); d.text(lay::px(d, 6), H - lay::px(d, 10), ";/.=zone  DEL=back"); d.flush(); return Tick::CONTINUE; }
     float myLat = gps_.lat(), myLon = gps_.lon(), maxD = 1.0f;
     for (int i = 0; i < ctx_.count; i++) { float dd = gpsx::geoDistM(myLat, myLon, ctx_.zones[i].lat, ctx_.zones[i].lon); if (dd > maxD) maxD = dd; }
     for (int i = 0; i < ctx_.count; i++) {
@@ -123,7 +123,7 @@ class GeofencesModule : public Module {
     d.setText(color::White, color::Black, lay::body(d)); snprintf(b, sizeof b, "cap %d deg", (int)bb); d.text(lay::px(d, 6), lay::px(d, 60), b);
     static const char* arr[] = { "N","NE","E","SE","S","SO","O","NO" }; int qi = ((int)((bb + 22.5f) / 45.0f)) & 7;
     d.setText(color::Cyan, color::Black, lay::body(d)); snprintf(b, sizeof b, "-> %s", arr[qi]); d.text(lay::px(d, 6), lay::px(d, 72), b);
-    if (inside) { d.setText(color::Green, color::Black, lay::body(d)); d.text(lay::px(d, 6), lay::px(d, 86), "DANS LA ZONE"); }
+    if (inside) { d.setText(color::Green, color::Black, lay::body(d)); d.text(lay::px(d, 6), lay::px(d, 86), "INSIDE ZONE"); }
     else if (z.action[0]) { d.setText(color::DarkGray, color::Black, lay::body(d)); d.text(lay::px(d, 6), lay::px(d, 86), (String("act:") + z.action).c_str()); }   // V1: action launched on entry
     d.setText(color::White, color::Black, lay::body(d)); d.text(lay::px(d, 6), H - lay::px(d, 10), ";/.=zone  DEL=back");
     d.flush();
@@ -155,7 +155,7 @@ class GeofencesModule : public Module {
           strncpy(ctx_.zones[progSel_].action, ac.c_str(), sizeof(ctx_.zones[progSel_].action) - 1);
           ctx_.zones[progSel_].action[sizeof(ctx_.zones[progSel_].action) - 1] = 0;
           writeAll(ctx_.zones, ctx_.count);
-          statusMsg(ctx, "Action definie", ac.length() ? ac.c_str() : "(aucune)", color::Green, 1000);   // V1 wgStatus
+          statusMsg(ctx, "Action set", ac.length() ? ac.c_str() : "(none)", color::Green, 1000);   // V1 wgStatus
         }
       } else if (a == 1) {                          // remove action -> tracking only
         ctx_.zones[progSel_].action[0] = 0;
@@ -324,9 +324,9 @@ class GeofencesModule : public Module {
     while (!gps_.fix()) {
       gps_.feed();
       // V1 geoAddZoneHereUI: wgStatus("Position ICI : attente fix GPS", "sats N  DEL=annuler", ORANGE)
-      char b[40]; snprintf(b, sizeof b, "sats %d   ` annuler", gps_.sats());
+      char b[40]; snprintf(b, sizeof b, "sats %d   ` cancel", gps_.sats());
       d.clear(color::Black);
-      d.setText(color::Orange, color::Black, lay::body(d)); d.text(lay::px(d, 4), lay::px(d, 20), "Position ICI : attente fix");
+      d.setText(color::Orange, color::Black, lay::body(d)); d.text(lay::px(d, 4), lay::px(d, 20), "Position HERE: no fix");
       d.setText(color::White, color::Black, lay::body(d)); d.text(lay::px(d, 4), lay::px(d, 40), b); d.flush();
       Input* in = board().input; in->update(); if (in->next() == Nav::BACK) return;
       if (millis() - t0 > 120000) { statusMsg(ctx, "No GPS fix", "retry under open sky", color::Red, 1500); return; }   // V1 wgStatus

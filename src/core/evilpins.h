@@ -15,7 +15,7 @@
 // integer for a known group.key. Loaded lazily once (on the first radio enter),
 // capped at 8 KiB, cached as a String. This is a per-viewer opt-in override file.
 #include <Arduino.h>
-#include <SD.h>
+#include "sd_card.h"
 #if defined(EVIL_HAS_LFS)
 #include <LittleFS.h>   // SD-less boards (StickS3, sticks): read /evil/evilpins.conf from LittleFS
 #endif
@@ -149,10 +149,12 @@ inline int pinAlias(const char* group, const char* key, const char* alias, int d
 // The SPI data pins stay on the shared global bus. Each arg keeps its value if the
 // file/block/key is absent, so stock boards are unchanged.
 inline void loadLora(int& nss, int& irq, int& rst, int& busy) {
+#if !defined(BOARD_PAPERMONO)   // soldered radio: a card prepared for another board must not move its pins
   nss  = pin("LoRa_Pins", "cs",   nss);
   irq  = pin("LoRa_Pins", "io0",  irq);
   rst  = pin("LoRa_Pins", "rst",  rst);
   busy = pin("LoRa_Pins", "busy", busy);
+#endif
 }
 
 // Convenience: nRF24L01+ pins from "NRF24_Pins". Bruce keys: sck/miso/mosi on the

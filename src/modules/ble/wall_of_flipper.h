@@ -256,7 +256,7 @@ class WallOfFlipperModule : public Module {
 #endif
     ctx.display.clear(wof::BG);
     ctx.display.setText(wof::TEXT, wof::BG, lay::title(ctx.display));
-    ctx.display.text(lay::px(ctx.display, 8), lay::px(ctx.display, wof::LIST_Y + 4), "Scan BLE en cours...");
+    ctx.display.text(lay::px(ctx.display, 8), lay::px(ctx.display, wof::LIST_Y + 4), "BLE scan running...");
     ctx.display.flush();
     draw(ctx, true);
     return true;

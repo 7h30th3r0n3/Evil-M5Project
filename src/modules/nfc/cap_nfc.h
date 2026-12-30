@@ -54,7 +54,8 @@
 #include "../../core/theme.h"
 #include "../../core/radio.h"   // RadioArbiter: ESP-NOW relay acquires Radio::WIFI
 #include "../../core/layout.h"  // responsive helpers (lay::px / lay::body / lay::title)
-#include <SD.h>                  // global SD (mounted by Storage::begin) for vendored dump I/O
+#include "../../core/scaled_display.h"
+#include "../../core/sd_card.h"                  // global SD (mounted by Storage::begin) for vendored dump I/O
 #include "mbedtls/aes.h"         // DESFire AES auth (vendored nfc_desfire.h); include here so its
                                  // in-namespace re-include is a guarded no-op (keeps C linkage global)
 #include "vendor/nfc_flipper_fmt.h"   // Flipper .nfc parser (fnfc_parse) for vendored Amiibo loader
@@ -62,10 +63,15 @@
 namespace evil {
 namespace nfc_hat {
 
+#if defined(BOARD_PAPERMONO)
+static constexpr int     NFC_IRQ  = 6;      // reader soldered on the board, on its internal I2C bus
+static constexpr uint8_t NFC_ADDR = 0x50;
+#else
 // ---- HAT pins (V1: CC_CS=5, NFC_CS=6, NFC_IRQ=4; shared default SPI bus) ----
 static constexpr int CC_CS   = 5;   // CC1101 CS - raised while the NFC chip is addressed
 static constexpr int NFC_CS  = 6;
 static constexpr int NFC_IRQ = 4;
+#endif
 
 // ---- ST25R3916 registers (V1 ino:49168) ----
 enum {
@@ -91,6 +97,17 @@ static bool    s_fast   = false;   // V1 g_nfc_fast
 
 struct CardInfo { uint8_t uid[10]; int uid_len; uint16_t atqa; uint8_t sak; bool valid; };
 
+#if defined(BOARD_PAPERMONO)
+// ---- low-level I2C: same registers and opcodes as over SPI, the opcode follows the address ----
+inline void bus_w(uint8_t op, const uint8_t* d = nullptr, int n = 0) { boardI2cWrite(NFC_ADDR, &op, 1, d, n); }
+inline void bus_r(uint8_t op, uint8_t* out, int n) { memset(out, 0, n); boardI2cRead(NFC_ADDR, &op, 1, out, n); }
+inline void cmd(uint8_t c) { bus_w(c); }
+inline void rr_n(uint8_t reg, uint8_t* out, int n) { bus_r(NFC_OP_READ | (reg & 0x3F), out, n); }
+inline uint8_t rr(uint8_t reg) { uint8_t v; rr_n(reg, &v, 1); return v; }
+inline void wr(uint8_t reg, uint8_t val) { bus_w(reg & 0x3F, &val, 1); }
+inline void fifo_w(const uint8_t* d, int len) { bus_w(NFC_OP_FIFO_W, d, len); }
+inline void fifo_raw(uint8_t* out, int n) { bus_r(NFC_OP_FIFO_R, out, n); }
+#else
 // ---- low-level SPI (byte-exact V1 ino:49222) ----
 inline void sel()   { digitalWrite(CC_CS, HIGH); SPI.beginTransaction(SPISettings(5000000, MSBFIRST, SPI_MODE1)); digitalWrite(NFC_CS, LOW); }
 inline void desel() { digitalWrite(NFC_CS, HIGH); SPI.endTransaction(); }
@@ -99,12 +116,15 @@ inline void cmd(uint8_t c) { sel(); SPI.transfer(c); desel(); }
 inline uint8_t rr(uint8_t reg) { uint8_t tx[2] = {(uint8_t)(NFC_OP_READ | (reg & 0x3F)), 0}, rx[2]; xfer(tx, rx, 2); return rx[1]; }
 inline void wr(uint8_t reg, uint8_t val) { uint8_t tx[2] = {(uint8_t)(reg & 0x3F), val}, rx[2]; xfer(tx, rx, 2); }
 inline void fifo_w(const uint8_t* d, int len) { sel(); SPI.transfer(NFC_OP_FIFO_W); for (int i = 0; i < len; i++) SPI.transfer(d[i]); desel(); }
+inline void rr_n(uint8_t reg, uint8_t* out, int n) { sel(); SPI.transfer(NFC_OP_READ | (reg & 0x3F)); for (int i = 0; i < n; i++) out[i] = SPI.transfer(0x00); desel(); }   // n registers in one go
+inline void fifo_raw(uint8_t* out, int n) { sel(); SPI.transfer(NFC_OP_FIFO_R); for (int i = 0; i < n; i++) out[i] = SPI.transfer(0x00); desel(); }
+#endif
 inline int fifo_r(uint8_t* buf, int maxlen) {
   int n = rr(NFC_FIFO_STA1);
   n |= ((rr(NFC_FIFO_STA1 + 1) >> 6) & 0x03) << 8;
   if (n <= 0 || n > maxlen) n = (n < maxlen) ? n : maxlen;
   if (n <= 0) return 0;
-  sel(); SPI.transfer(NFC_OP_FIFO_R); for (int i = 0; i < n; i++) buf[i] = SPI.transfer(0x00); desel();
+  fifo_raw(buf, n);
   return n;
 }
 inline void set_tx_len(int nbytes) { int v = nbytes << 3; wr(NFC_TX_BYTES1, (v >> 8) & 0xFF); wr(NFC_TX_BYTES1 + 1, v & 0xFF); }
@@ -112,25 +132,42 @@ inline void set_tx_len(int nbytes) { int v = nbytes << 3; wr(NFC_TX_BYTES1, (v >
 // ---- chip open / close (byte-exact V1 ino:49567) ----
 inline bool open() {
   if (s_opened) return true;
+#if defined(BOARD_PAPERMONO)
+  boardNfcPower(true); delay(120);
+#else
   // Init the HAT SPI bus (SCK40/MISO39/MOSI14, the SD/HAT bus) before any transfer.
   // Without this the global SPI is not bound to the HAT pins and SPI.transfer() hangs
   // (cap_subghz works because it begins its own HSPI instance with these pins).
   SPI.begin(40, 39, 14, NFC_CS);
   pinMode(CC_CS, OUTPUT); digitalWrite(CC_CS, HIGH);
   pinMode(NFC_CS, OUTPUT); digitalWrite(NFC_CS, HIGH);
+#endif
   pinMode(NFC_IRQ, INPUT);
   uint8_t ic = rr(NFC_IC_ID);
   bool present = (ic & 0xF8) == 0x28;
   if (!present) { delay(50); ic = rr(NFC_IC_ID); present = (ic & 0xF8) == 0x28; }
   Serial.printf("[CAPNFC] ST25R3916 ic=0x%02X %s\n", ic, present ? "OK" : "absent");
+#if defined(BOARD_PAPERMONO)
+  if (!present) { boardNfcPower(false); return false; }
+  cmd(NFC_CMD_STOP_ALL); cmd(NFC_CMD_SET_DEFAULT);
+  // From M5Stack's own driver (M5Unit-NFC), for this chip on I2C with a 3.3 V supply: overheat threshold,
+  // I2C hold time for 400 kHz, 3.3 V range, antenna tuning outputs on.
+  { const uint8_t tj[2] = {0x04, 0x10}; bus_w(0xFC, tj, 2); }
+  wr(NFC_IO_CFG1, 0x17); wr(0x2A, 0x80); wr(NFC_IO_CFG2, 0xA4); wr(0x2A, 0x00);
+  wr(NFC_TX_DRIVER, 0xD0); wr(NFC_PT_MOD, 0x5F);
+#else
   if (!present) return false;
   cmd(NFC_CMD_STOP_ALL); cmd(NFC_CMD_SET_DEFAULT);
   wr(NFC_IO_CFG1, 0x07); wr(NFC_IO_CFG2, 0x04); wr(NFC_TX_DRIVER, 0xD0); wr(NFC_PT_MOD, 0x0F);
+#endif
   wr(NFC_ANT_TUNE1, 0x82); wr(NFC_ANT_TUNE2, 0x82);
   wr(NFC_RX_CONF1, 0x04); wr(0x0C, 0xBD); wr(0x0D, 0x00); wr(0x0E, 0x00);
   wr(0x14, 0x51); wr(0x15, 0x00); wr(0x3E, 0x01);
   cmd(0xC3); delay(6); cmd(NFC_CMD_CLEAR_FIFO);
   wr(NFC_OP_CTRL, rr(NFC_OP_CTRL) | 0x80); delay(10);
+#if defined(BOARD_PAPERMONO)
+  cmd(0xD6); delay(5);   // adjust the regulators to the supply
+#endif
   wr(NFC_MODE_DEF, 0x09); wr(NFC_BIT_RATE, 0x00); wr(NFC_ISO14443A, 0x00);
   cmd(NFC_CMD_RESET_GAIN);
   cmd(NFC_CMD_CLEAR_FIFO); wr(NFC_OP_CTRL, 0x80 | 0x40 | 0x08); delay(20);
@@ -142,6 +179,9 @@ inline void close() {
   if (!s_opened) return;
   cmd(NFC_CMD_STOP_ALL);
   wr(NFC_OP_CTRL, 0x80);   // field off, oscillator (en) kept on (V1 nfc_close)
+#if defined(BOARD_PAPERMONO)
+  boardNfcPower(false);
+#endif
   s_opened = false;
 }
 
@@ -454,8 +494,13 @@ inline uint16_t iso15693_crc(const uint8_t* data, int len) {
     for (int b = 0; b < 8; b++) crc = (crc & 1) ? (crc >> 1) ^ 0x8408 : (crc >> 1); }
   return ~crc;
 }
+#if defined(BOARD_PAPERMONO)
+inline void wr_b(uint8_t reg, uint8_t val) { const uint8_t d[2] = {(uint8_t)(reg & 0x3F), val}; bus_w(0xFB, d, 2); }
+inline uint8_t rr_b(uint8_t reg) { const uint8_t h[2] = {0xFB, (uint8_t)(NFC_OP_READ | (reg & 0x3F))}; uint8_t v = 0; boardI2cRead(NFC_ADDR, h, 2, &v, 1); return v; }
+#else
 inline void wr_b(uint8_t reg, uint8_t val) { sel(); SPI.transfer(0xFB); SPI.transfer(reg & 0x3F); SPI.transfer(val); desel(); }
 inline uint8_t rr_b(uint8_t reg) { sel(); SPI.transfer(0xFB); SPI.transfer(NFC_OP_READ | (reg & 0x3F)); uint8_t v = SPI.transfer(0x00); desel(); return v; }
+#endif
 inline void nfcv15_mode_on() {
   cmd(NFC_CMD_STOP_ALL);
   wr(0x03, 0xE0); wr(0x09, 0x38); wr(0x0B, 0x13); wr(0x0C, 0x2D); wr(0x0D, 0x00); wr(0x0E, 0x00);
@@ -732,10 +777,10 @@ uint8_t* apdu_xcv(const uint8_t* apdu, int apdu_len, int* rx_len, int timeout_ms
     if (!resp || resp_len < 1) return NULL;
 
     // Reassemblage reponse : chainage PICC (I-block M=1 -> R(ACK) -> bloc suivant) + WTX.
-    // Regle block-number ISO14443-4 alignee sur Proxmark iso14_apdu : a CHAQUE I-block (ou
-    // R(ACK)) recu dont le numero == le notre, on toggle le notre ; le R(ACK) qu'on renvoie
-    // porte NOTRE numero (togglé), PAS celui de la carte. (L'ancien code renvoyait le numero
-    // de la carte -> la carte re-renvoyait le meme bloc en boucle -> gros records >256o casses.)
+    // ISO14443-4 block-number rule aligned with Proxmark iso14_apdu: at EACH I-block (or
+    // R(ACK)) received whose number == ours, we toggle ours; the R(ACK) we send back carries
+    // OUR number (toggled), NOT the card's. (The old code sent back the card's number -> the
+    // card re-sent the same block in a loop -> large records >256B broken.)
     int result_len = 0;
     for (int retries = 0; retries < 40 && resp && resp_len >= 1; retries++) {
         uint8_t pcb = resp[0];
@@ -753,7 +798,7 @@ uint8_t* apdu_xcv(const uint8_t* apdu, int apdu_len, int* rx_len, int timeout_ms
             if (plen < 0) plen = 0;
             if (result_len + plen <= (int)sizeof(result_buf)) {
                 memcpy(result_buf + result_len, resp + doff, plen); result_len += plen; }
-            uint8_t rack = 0xA2 | (nfc_i_block_num & 1);   // R(ACK) avec NOTRE block-number togglé
+            uint8_t rack = 0xA2 | (nfc_i_block_num & 1);   // R(ACK) with OUR block-number toggled
             if (0) Serial.printf("[ISO] CHAIN +%d (total=%d) R(ACK)=%02X\n", plen, result_len, rack);
             resp = transceive(&rack, 1, &resp_len, -real_to);  // negative = no STOP_ALL
             continue;
@@ -1347,10 +1392,14 @@ static void caly_days_to_date(uint32_t days, int* Y, int* M, int* D) {
 // Load the 15-byte passive-target memory area A (identity the chip uses for the
 // HW auto-anticollision). V1 nfc_write_pta_mem.
 inline void emul_write_pta_mem(const uint8_t* buf, int len) {
+#if defined(BOARD_PAPERMONO)
+  bus_w(NFC_PT_A_LOAD, buf, len);
+#else
   sel();
   SPI.transfer(NFC_PT_A_LOAD);                   // 0xA0 = load PT memory A
   for (int i = 0; i < len; i++) SPI.transfer(buf[i]);
   desel();
+#endif
 }
 
 // Enter ISO14443-A passive-target (card emulation) with a cloned identity.
@@ -3532,7 +3581,11 @@ void relaySerialConsole(const String& rawArgs) {
 class CapNfcModule : public Module {
  public:
   const char* name() const override { return "Cap NFC"; }
+#if defined(BOARD_PAPERMONO)
+  uint32_t    caps() const override { return CAP_SD; }   // the reader is on the board, no HAT needed
+#else
   uint32_t    caps() const override { return CAP_HAT_BUS | CAP_SD; }
+#endif
   uint16_t    heapBudgetK() const override { return 16; }
 
   bool enter(Context& ctx) override {
@@ -3547,8 +3600,8 @@ class CapNfcModule : public Module {
     d.setAutoBuffer(false);
     d.endBuffer();
     d.clear(color::Black);
-    d.setText(0xFC00, color::Black, 1.0f);
-    d.text(10, 50, "Opening Cap NFC...");
+    d.setText(0xFC00, color::Black, lay::body(d));
+    d.text(lay::px(d, 10), lay::px(d, 50), "Opening Cap NFC...");
     d.flush();
     Serial.println("[CAPNFC] enter: open()");
     hatOk_ = open();
@@ -3670,7 +3723,8 @@ class CapNfcModule : public Module {
   // follow-up), so ISO-V always reads "none"; the reader (NFC-A) is restored after.
   Tick modeVfb(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     if (ctx.nav == Nav::BACK) { nfcv_restore_isoa(); cmd(NFC_CMD_STOP_ALL); state_ = MENU; dirty_ = true; return Tick::CONTINUE; }
     if (subDone_ && ctx.nav != Nav::SELECT) return Tick::CONTINUE;
     subDone_ = true;
@@ -3713,7 +3767,8 @@ class CapNfcModule : public Module {
   // EMV: activate -> RATS (ISO-DEP) -> full nfc_read_emv -> show card type/PAN/expiry.
   Tick modeEmv(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     if (ctx.nav == Nav::BACK) { cmd(NFC_CMD_STOP_ALL); state_ = MENU; dirty_ = true; return Tick::CONTINUE; }
     if (subDone_ && ctx.nav != Nav::SELECT) return Tick::CONTINUE;
     subDone_ = true;
@@ -3787,9 +3842,10 @@ class CapNfcModule : public Module {
   // files, settings and (free-read) content. Report shown in a scrollable viewer.
   Tick modeDesfire(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     d.clear(color::Black); d.fillRect(0, 0, W, 14, 0x0841); d.setText(0xFC00, 0x0841, 1.0f); d.text(2, 3, "DESFire");
-    d.setText(color::Yellow, color::Black, 1.0f); d.text(20, 55, "Approche une carte...");
+    d.setText(color::Yellow, color::Black, 1.0f); d.text(20, 55, "Hold a card close...");
     d.fillRect(0, H - 14, W, 14, 0x0841); d.setText(0x5AEB, 0x0841, 1.0f); d.text(4, H - 12, "BACK=menu"); d.flush();
 
     std::vector<String> lines; bool got = false;
@@ -3804,7 +3860,7 @@ class CapNfcModule : public Module {
       if (!ats || rl <= 0) { delay(120); continue; }
 
       uint8_t ver[32]; int vl = df_get_version(ver);
-      if (vl < 7) { lines.push_back("Pas une DESFire ?"); lines.push_back("GET_VERSION KO"); got = true; break; }
+      if (vl < 7) { lines.push_back("Not a DESFire?"); lines.push_back("GET_VERSION KO"); got = true; break; }
       got = true;
 
       char b[48];
@@ -3824,7 +3880,7 @@ class CapNfcModule : public Module {
       bool m_aes = df_auth_aes(0, DF_KEY_ZERO16, NULL);
       bool m_des = false;
       if (!m_aes) { df_select_app(aid0); m_des = df_auth_des(0, DF_KEY_ZERO8, 8); }
-      lines.push_back(String("PICC key0 zero: ") + (m_aes ? "AES OK" : (m_des ? "DES OK" : "non")));
+      lines.push_back(String("PICC key0 zero: ") + (m_aes ? "AES OK" : (m_des ? "DES OK" : "no")));
 
       if (!m_aes) {
         File kf = evilFS().open("/evil/nfc/desfire_keys.txt", FILE_READ);
@@ -3911,7 +3967,8 @@ class CapNfcModule : public Module {
   // Calypso: activate -> RATS -> SELECT 1TIC.ICA -> READ RECORD environment (SFI 0x07).
   Tick modeCalypso(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     if (ctx.nav == Nav::BACK) { cmd(NFC_CMD_STOP_ALL); state_ = MENU; dirty_ = true; return Tick::CONTINUE; }
     // V1 parity (nfc_calypso_ui 'S'): save the FULL decoded report (Environment + all trips +
     // all contracts + extras) to SD, not just the summary line the on-screen scan auto-writes.
@@ -4006,7 +4063,8 @@ class CapNfcModule : public Module {
   // Blocking loop (same pattern as MIFARE read-all): BACK via the hardware input.
   Tick modeMfkey(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     if (ctx.nav == Nav::BACK) { state_ = MENU; dirty_ = true; return Tick::CONTINUE; }
 
     // V1 (ino:51933-51964): if /evil/mfemul.bin exists, FULL-emulate that identity directly
@@ -4128,7 +4186,8 @@ class CapNfcModule : public Module {
   // Blocking relay-link picker: 0 = APK (WiFi phone), 1 = Dual (2 Cardputer/ESP-NOW),
   // or -1 on BACK. V1 "Relay - liaison" menu (ino:54436).
   int relayLinkMenu(Context& ctx) {
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     static const char* items[2] = { "APK (WiFi phone)", "Dual (2 Cardputer)" };
     int sel = 0; bool draw = true;
     while (true) {
@@ -4158,7 +4217,8 @@ class CapNfcModule : public Module {
 
   // Blocking role picker. Returns 0..3, or -1 on BACK. V1 ino:54609.
   int relayRoleMenu(Context& ctx) {
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     static const char* items[4] = { "Emul capture", "Relay: Reader (A)", "Relay: Emul (B)", "VirtCard (A)" };
     int sel = 0; bool draw = true;
     while (true) {
@@ -4187,7 +4247,8 @@ class CapNfcModule : public Module {
   // ISO-DEP tag — RATS -> ATS, I-block -> SW 90 00, S(DESELECT) echoed. V1 ino:54632.
   Tick relayEmulCapture(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     d.clear(color::Black); d.fillRect(0, 0, W, 14, 0x0841);
     d.setText(0xFC00, 0x0841, 1.0f); d.text(2, 3, "Emul capture");
     d.setText(color::Yellow, color::Black, 1.0f); d.text(14, 46, "Place card to CLONE...");
@@ -4256,7 +4317,8 @@ class CapNfcModule : public Module {
   // session serves several taps.
   Tick relayReaderA(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     d.clear(color::Black); d.fillRect(0, 0, W, 14, 0x0841);
     d.setText(0xFC00, 0x0841, 1.0f); d.text(2, 3, "Relay Reader (A)");
     d.setText(color::Yellow, color::Black, 1.0f); d.text(14, 46, "Place card on reader...");
@@ -4331,7 +4393,8 @@ class CapNfcModule : public Module {
   // ATS, re-arms on S(DESELECT) / identity change, and relays each I-block.
   Tick relayEmulB(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     if (!rly_begin()) { relayNoRadio(ctx); state_ = MENU; dirty_ = true; return Tick::CONTINUE; }
     d.clear(color::Black); d.fillRect(0, 0, W, 14, 0x0841);
     d.setText(0xFC00, 0x0841, 1.0f); d.text(2, 3, "Relay Emul (B)");
@@ -4403,7 +4466,8 @@ class CapNfcModule : public Module {
   // vcard_A (ino:51904) + the HAT-less VirtCard path (ino:53015). '.' cycles profile.
   Tick relayVirtCardA(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     if (!rly_begin()) { relayNoRadio(ctx); state_ = MENU; dirty_ = true; return Tick::CONTINUE; }
     int vprof = 0;
     uint8_t ident[80]; int ii = vcard_ident(vprof, ident);
@@ -4453,7 +4517,8 @@ class CapNfcModule : public Module {
   // (next tap / APK reconnect). WiFi is brought up through the V2 RadioArbiter.
   Tick relayEmulApk(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     radio().acquire(Radio::WIFI);
     WiFi.mode(WIFI_AP); WiFi.softAP("EvilRelay", "evilrelay1234");
     IPAddress apip = WiFi.softAPIP();
@@ -4614,7 +4679,8 @@ class CapNfcModule : public Module {
 
   // ESP-NOW init failure splash (V1 "ESP-NOW init fail", ino:54710/54776/54859).
   void relayNoRadio(Context& ctx) {
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     d.clear(color::Black); d.fillRect(0, 0, W, 14, 0x0841);
     d.setText(0xFC00, 0x0841, 1.0f); d.text(2, 3, "NFC Relay/Emul");
     d.setText(color::Red, color::Black, 1.0f); d.text(10, 55, "ESP-NOW init fail");
@@ -4627,7 +4693,8 @@ class CapNfcModule : public Module {
   // the Type-B transactions; st25_save/st25_load use the global SD. BACK exits.
   Tick modeSt25(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     st25tb::Dump* dp = (st25tb::Dump*)malloc(sizeof(st25tb::Dump));
     if (!dp) { cmd(NFC_CMD_STOP_ALL); state_ = MENU; dirty_ = true; return Tick::CONTINUE; }
     memset(dp, 0, sizeof(*dp)); bool have = false;
@@ -4819,7 +4886,8 @@ class CapNfcModule : public Module {
   // Read-tag -> dump: activate, read 135 pages, show UID + figure ID, save SD.
   void amiiboReadDump(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     d.clear(color::Black); d.fillRect(0, 0, W, 14, 0x0841);
     d.setText(0xFC00, 0x0841, 1.0f); d.text(2, 3, "Amiibo (NTAG215)");
     d.setText(color::Yellow, color::Black, 1.0f); d.text(30, 55, "Place amiibo..."); d.flush();
@@ -4858,7 +4926,8 @@ class CapNfcModule : public Module {
   // mode; Clone writes the 135 pages to a (magic) NTAG215.
   void amiiboFileUi(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     std::vector<String> files;
     { fs::File dir = storage().open("/evil/nfc/amiibo", "r", false);
       if (dir) { while (fs::File e = dir.openNextFile()) {
@@ -4968,7 +5037,8 @@ class CapNfcModule : public Module {
 
   Tick modeAmiibo(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     int sel = 0; bool draw = true;
     const char* items[3] = { "Read tag -> dump", "Emulate from file", "Clone from file" };
     while (true) {
@@ -4999,7 +5069,8 @@ class CapNfcModule : public Module {
   // MIFARE Classic read-all: dictionary auth each sector, read 4 blocks, dump to SD.
   Tick modeMifare(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     if (!mfBlocks_) { state_ = FOUND; dirty_ = true; return Tick::CONTINUE; }
     if (ctx.nav == Nav::BACK) { mf_auth_active = false; cmd(NFC_CMD_STOP_ALL); state_ = FOUND; dirty_ = true; return Tick::CONTINUE; }
     if (!mfStarted_) {
@@ -5069,7 +5140,8 @@ class CapNfcModule : public Module {
   // Returns true + the full path on SELECT, false on BACK / empty.
   bool pickDumpFile(Context& ctx, const char* title, String& outPath) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     String files[40]; int fc = 0;
     { fs::File dir = storage().open("/evil/nfc", "r", false);
       if (dir) {
@@ -5118,7 +5190,8 @@ class CapNfcModule : public Module {
   // backdoor if present, else encrypted Crypto1 (default key) per sector. V1 @53990.
   Tick modeWriteClone(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     String path;
     if (!pickDumpFile(ctx, "Write Clone", path)) { state_ = MENU; dirty_ = true; return Tick::CONTINUE; }
     uint8_t (*dump)[16] = (uint8_t(*)[16])malloc(64 * 16);
@@ -5193,7 +5266,8 @@ class CapNfcModule : public Module {
   // 0x64 backdoor keys, Gen4/GDM 0xCF). V1 @54214.
   Tick modeWriteUid(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     String path;
     if (!pickDumpFile(ctx, "Write UID", path)) { state_ = MENU; dirty_ = true; return Tick::CONTINUE; }
     uint8_t blk0[16] = {0}; uint8_t uid[10]; int uid_len = 0;
@@ -5316,7 +5390,8 @@ class CapNfcModule : public Module {
   // into mfBlocks_, show "Reading sector x/y" + a progress bar, BACK aborts.
   void runMifareReadAll(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     int sectors = card_.sak == 0x18 ? 40 : (card_.sak == 0x09 ? 5 : 16);
     mfCardSectors_ = sectors;
     memset(mfBlocks_, 0, (size_t)sectors * 4 * 16);
@@ -5350,7 +5425,8 @@ class CapNfcModule : public Module {
   // line (Read Tag path); the Saved-Tags path omits it. BACK stops early.
   void emulateUid(Context& ctx, const uint8_t* uid, int uid_len, uint16_t atqa, uint8_t sak, bool showTypes) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     d.clear(color::Black); d.fillRect(0, 0, W, 14, 0x0841);
     d.setText(0xFC00, 0x0841, 1.0f); d.text(2, 3, "Emulating UID");
     d.setText(color::Green, color::Black, 1.0f);
@@ -5381,7 +5457,8 @@ class CapNfcModule : public Module {
   // in-memory tag to /evil/nfc/<UIDHEX>.nfc, show the result for 1.5 s, stay.
   void exportFlipperFound(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     cmd(NFC_CMD_STOP_ALL);   // release the field before SD (shared SPI)
     char path[80]; int p = snprintf(path, sizeof path, "/evil/nfc/");
     for (int i = 0; i < card_.uid_len && i < 7; i++) p += snprintf(path + p, sizeof(path) - p, "%02X", card_.uid[i]);
@@ -5410,7 +5487,8 @@ class CapNfcModule : public Module {
   // Yes/No popup), E emulates the saved UID. Blocking, like modeMfkey/modeRelay.
   Tick modeSaved(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     String files[20]; int file_count = 0;
     {
       fs::File dir = storage().open("/evil/nfc", "r", false);
@@ -5488,7 +5566,8 @@ class CapNfcModule : public Module {
   // page 2 (D) scrollable block data, E emulates the UID parsed from the file.
   void savedViewer(Context& ctx, const String& path) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     String info_lines[20]; int info_count = 0;
     String block_lines[80]; int block_count = 0;
     uint8_t emu_uid[10]; int emu_len = 0;
@@ -5567,7 +5646,8 @@ class CapNfcModule : public Module {
   Tick modeUl(Context& ctx) {
     using namespace nfc_hat;
     (void)ctx;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     if (!ulBuf_) { state_ = MENU; dirty_ = true; return Tick::CONTINUE; }
     d.clear(color::Black); d.fillRect(0, 0, W, 14, 0x0841);
     d.setText(0xFC00, 0x0841, 1.0f); d.text(2, 3, "UL / NTAG");
@@ -5702,6 +5782,7 @@ class CapNfcModule : public Module {
   // enter() so every W/H-anchored bar, footer and right edge fits any panel (Core2 320x240,
   // ...). On the Cardputer W==d.width()==240 and H==d.height()==135, so rendering is identical.
   int W = 240, H = 135;
+  ScaledDisplay view_;   // for the screens below laid out in fixed Cardputer pixels
   static constexpr const char* kLabels[kItems] = {
     "Read Tag", "Saved Tags", "EMV Reader", "Write NDEF", "Write Clone", "Write UID",
     "Relay/Emul", "Ultralight/NTAG", "ISO-V/F/B Scan", "DESFire", "mfkey (MIFARE)",
@@ -5717,7 +5798,7 @@ class CapNfcModule : public Module {
     d.clear(theme().menuBg);
     d.fillRect(0, 0, W, lay::px(d, 16), theme().taskbarBg);
     d.drawFastHLine(0, lay::px(d, 16), W, 0xFC00);
-    d.text(lay::px(d, 80), lay::px(d, 2), "Cap NFC");
+    d.text(W / 2 - lay::px(d, 40), lay::px(d, 2), "Cap NFC");
     for (int i = 0; i < maxVis && (start_ + i) < kItems; i++) {
       int idx = start_ + i, y = listY + i * lineH;
       if (idx == sel_) { d.fillRect(0, y, W, lineH, theme().menuSelBg); d.setText(theme().menuTextFocus, theme().menuSelBg, lay::title(d)); }
@@ -5853,6 +5934,7 @@ class CapNfcModule : public Module {
   // bar. false on capacity overflow or a page that will not verify.
   bool writeNdefVerified(Display& d, const uint8_t* tlv, int tlv_len, int last_page) {
     using namespace nfc_hat;
+    const int W = d.width();
     uint8_t cc[4] = {0xE1, 0x10, 0x06, 0x00};
     if (last_page >= 4) cc[2] = (uint8_t)(((last_page - 3) * 4) / 8);
     if (!ul_write_page(3, cc)) return false;
@@ -5882,7 +5964,8 @@ class CapNfcModule : public Module {
   // NTAG/Ultralight (SAK 0x00/0x04), size to capacity, write + verify. Blocking.
   Tick modeWriteNdef(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     static const char* nd_items[8] = {"URL", "Text", "WiFi", "Tel", "Email", "SMS", "Contact (vCard)", "Android app"};
     int nsel = 0, picked = -1; bool draw = true;
     while (picked < 0) {
@@ -5955,7 +6038,8 @@ class CapNfcModule : public Module {
   // confirmation (filename + sector/block count) for 1.5 s, then rescan.
   void saveTag(Context& ctx) {
     using namespace nfc_hat;
-    Display& d = ctx.display;
+    Display& d = view_.over(ctx.display);
+    [[maybe_unused]] const int W = d.width(), H = d.height();
     // Release the NFC chip's field before touching the shared-SPI SD.
     cmd(NFC_CMD_STOP_ALL);
     char fname[64];

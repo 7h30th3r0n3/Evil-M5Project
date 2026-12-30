@@ -1712,7 +1712,7 @@ class CctvToolkitModule : public Module {
             case 0: snprintf(b, sizeof b, "Stream [%d/%d] %.16s", selStream_ + 1, streamCount(), streams_[selStream_].name.c_str()); break;
             case 1: snprintf(b, sizeof b, "Res.  %s", cctv_detail::RES_LIST[selResIdx_]); break;
             case 2: snprintf(b, sizeof b, "Comp. %d", selComp_); break;
-            default: snprintf(b, sizeof b, ">> LANCER <<"); break;
+            default: snprintf(b, sizeof b, ">> START <<"); break;
           }
           d.text(lay::px(d, 4), y, b);
         }

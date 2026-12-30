@@ -46,10 +46,10 @@ constexpr Color AT_MUTED  = 0x7BEF;  // TFT_DARKGREY
 constexpr int AT_HDR_H  = 18;
 constexpr int AT_SPAM_H = 3 * 12 + 8;             // 44
 constexpr int AT_LIST_Y = AT_HDR_H + 2;           // 20
-constexpr int AT_LIST_H = 135 - AT_HDR_H - AT_SPAM_H - 4;  // 69
-constexpr int AT_LINE_H = 9;
-constexpr int AT_GAP    = 2;
-constexpr int AT_VISIBLE = AT_LIST_H / (AT_LINE_H + AT_GAP);  // 6
+constexpr int AT_ROW_H  = 9 + 2;                  // line + gap
+inline int atVisible(Display& d) {                // rows that fit: 6 on the Cardputer
+  return (d.height() - lay::px(d, AT_HDR_H + AT_SPAM_H + 4)) / lay::px(d, AT_ROW_H);
+}
 constexpr int AT_MAX = 24;
 
 struct AtItem {
@@ -230,7 +230,8 @@ class WallOfAirtagModule : public Module {
         return Tick::DONE;
       case Nav::UP:   if (sel_ > 0) { sel_--; if (sel_ < top_) top_ = sel_; drawList(ctx, true); } break;
       case Nav::DOWN: if (sel_ < (cnt ? cnt - 1 : 0)) { sel_++;
-          if (sel_ >= top_ + AT_VISIBLE) top_ = (sel_ - (AT_VISIBLE - 1) > 0 ? sel_ - (AT_VISIBLE - 1) : 0);
+          const int vis = atVisible(ctx.display);
+          if (sel_ >= top_ + vis) top_ = (sel_ - (vis - 1) > 0 ? sel_ - (vis - 1) : 0);
           drawList(ctx, true); } break;
       default: break;
     }
@@ -335,7 +336,7 @@ class WallOfAirtagModule : public Module {
     if (!force && sig == hdrSig_) return;   // total unchanged -> no redraw
     lastHdr_ = now; hdrSig_ = sig;
     Display& d = ctx.display;
-    d.fillRect(0, 0, d.width(), AT_HDR_H, AT_ACCENT);
+    d.fillRect(0, 0, d.width(), lay::px(d, AT_HDR_H), AT_ACCENT);
     d.setText(color::Black, AT_ACCENT, lay::body(d));   // V1 atDrawHeader setTextSize(1)
     d.text(lay::px(d, 6), lay::px(d, 4), d.width() < 240 ? "AirTags" : "Wall of AirTags");
     char buf[24]; snprintf(buf, sizeof(buf), "Total: %d", count());
@@ -347,6 +348,7 @@ class WallOfAirtagModule : public Module {
     using namespace at;
     uint32_t now = millis();
     if (!force && now - lastList_ < 150) return;
+    const int vis = atVisible(ctx.display);
     // change-gate: fold the visible rows (count, selection, window, each row's mac/rssi/trend)
     // into a signature and bail if nothing changed, so a stable scan never strobes.
     uint32_t sig = 2166136261u;
@@ -355,7 +357,7 @@ class WallOfAirtagModule : public Module {
     sig ^= (uint32_t)cnt;  sig *= 16777619u;
     sig ^= (uint32_t)sel_; sig *= 16777619u;
     sig ^= (uint32_t)top_; sig *= 16777619u;
-    for (int row = 0; row < AT_VISIBLE; ++row) {
+    for (int row = 0; row < vis; ++row) {
       int idx = top_ + row; if (idx >= cnt) break;
       const AtItem& it = s_items[idx];
       for (const char* p = it.mac; *p; ++p) { sig ^= (uint8_t)*p; sig *= 16777619u; }
@@ -367,15 +369,15 @@ class WallOfAirtagModule : public Module {
     lastList_ = now; listSig_ = sig;
     // Clear+draw PER ROW (no full-region fillRect flash -> no flicker even in direct mode).
     Display& d = ctx.display;
-    for (int row = 0; row < AT_VISIBLE; ++row) {
-      int y = AT_LIST_Y + row * (AT_LINE_H + AT_GAP);
+    for (int row = 0; row < vis; ++row) {
+      int y = lay::px(d, AT_LIST_Y) + row * lay::px(d, AT_ROW_H);
       AtItem it; bool has = false, issel = false;
       portENTER_CRITICAL(&s_mux);
       int idx = top_ + row;
       if (idx < s_count) { it = s_items[idx]; has = true; }
       issel = (idx == sel_);
       portEXIT_CRITICAL(&s_mux);
-      d.fillRect(0, y, d.width(), AT_LINE_H + AT_GAP, AT_BG);   // erase just this row band
+      d.fillRect(0, y, d.width(), lay::px(d, AT_ROW_H), AT_BG);   // erase just this row band
       if (!has) continue;
       String left = (it.name[0]) ? fitLeft(it.name, 22) : fitLeft(it.mac, 22);
       char rbuf[12]; snprintf(rbuf, sizeof(rbuf), "%ddBm", it.rssi);
@@ -399,11 +401,12 @@ class WallOfAirtagModule : public Module {
     if (!force && sig == spamSig_) return;   // last-seen frame unchanged -> no redraw
     lastSpam_ = now; spamSig_ = sig;
     Display& d = ctx.display;
-    int y = d.height() - AT_SPAM_H;
-    d.drawRoundRect(lay::px(d, 3), y, d.width() - lay::px(d, 6), AT_SPAM_H - 4, lay::px(d, 5), AT_MUTED);
+    const int spamH = lay::px(d, AT_SPAM_H);
+    int y = d.height() - spamH;
+    d.drawRoundRect(lay::px(d, 3), y, d.width() - lay::px(d, 6), spamH - lay::px(d, 4), lay::px(d, 5), AT_MUTED);
     d.setText(AT_MUTED, AT_BG, lay::body(d));
     d.text(lay::px(d, 10), y + lay::px(d, 2), "BLE Frame (last seen) ");
-    d.fillRect(lay::px(d, 5), y + lay::px(d, 14), d.width() - lay::px(d, 10), AT_SPAM_H - 20, AT_BG);
+    d.fillRect(lay::px(d, 5), y + lay::px(d, 14), d.width() - lay::px(d, 10), spamH - lay::px(d, 20), AT_BG);
     char frame[48];
     portENTER_CRITICAL(&s_mux); snprintf(frame, sizeof(frame), "%s", s_lastFrame); portEXIT_CRITICAL(&s_mux);
     if (frame[0]) { d.setText(AT_TEXT, AT_BG, lay::body(d)); d.text(lay::px(d, 10), y + lay::px(d, 18), frame); }

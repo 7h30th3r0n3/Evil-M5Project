@@ -103,6 +103,15 @@ class Display {
   // Called by the kernel after every module tick: commits a frame that was drawn but not
   // flushed (banded recording or a dirty full canvas). No-op in direct mode.
   virtual void present() {}
+  // Same as flush(), for a frame that the next one may replace (menu moves). A slow e-paper panel can
+  // then skip it and keep reading the keys. Everywhere else it is a plain flush().
+  virtual void flushLazy() { flush(); }
+  // What comes next is another screen: submenu opened or closed, module started or stopped. An e-paper
+  // panel does its full cleaning refresh there, so that it never flashes in the middle of something.
+  virtual void newScreen() {}
+  // A key was just read. `on` = SELECT or BACK: the next frame may be another screen of the same module (an inner
+  // submenu). The e-paper backend then treats it as newScreen(), if the picture really changes. Other keys cancel.
+  virtual void maybeNewScreen(bool on) { (void)on; }
 
   // Optional off-screen double-buffering for flicker-free animation (the V1
   // M5Canvas pattern). beginBuffer() redirects every draw call into an

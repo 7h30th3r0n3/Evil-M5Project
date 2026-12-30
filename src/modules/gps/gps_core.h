@@ -35,6 +35,9 @@ class GpsCore {
  public:
   void begin(int rxPin = -1, uint32_t baud = 0) {
     if (started_) return;
+#if defined(BOARD_PAPERMONO)
+    return;   // no GPS port here, and a card prepared on a Cardputer may say gps_rx=15: the e-paper clock
+#endif
     int txPin = -1;
     if (rxPin < 0) {
       // The two supported wirings (both implemented, selected by Settings "Switch GPS

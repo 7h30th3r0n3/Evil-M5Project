@@ -1,27 +1,27 @@
 // =====================================================================
-// nfc_desfire.h  —  Phase 5 : MIFARE DESFire (EV1/EV2/EV3)
-//   * énumération : GET_VERSION, applications (AIDs), fichiers, settings
-//   * authentification : DES (D40 legacy 0x0A), ISO 3DES (0x1A),
-//                        AES-128 (EV1 0xAA)  — challenge RndA/RndB CBC
+// nfc_desfire.h  --  Phase 5: MIFARE DESFire (EV1/EV2/EV3)
+//   * enumeration: GET_VERSION, applications (AIDs), files, settings
+//   * authentication: DES (D40 legacy 0x0A), ISO 3DES (0x1A),
+//                     AES-128 (EV1 0xAA)  -- challenge RndA/RndB CBC
 //
-//  RÉUTILISE le transport ISO-DEP existant du .ino (nfc_transceive_apdu :
-//  I-block PCB + chaining + WTX) — ce header ne réécrit PAS le transport
-//  et ne touche PAS au relais. Commandes DESFire "natives" : l'octet de
-//  commande + data forme le champ INF d'un I-block ; la réponse = octet de
-//  statut (0x00=OK, 0xAF=frame supplémentaire) + payload.
+//  Reuses the existing ISO-DEP transport from the .ino (nfc_transceive_apdu:
+//  I-block PCB + chaining + WTX) -- this header does NOT rewrite the transport
+//  and does NOT touch the relay. Native DESFire commands: the command byte +
+//  data form the INF field of an I-block; the response = status byte
+//  (0x00=OK, 0xAF=additional frame) + payload.
 //
-//  Crypto via mbedtls (déjà linké dans le firmware : aes/des).
-//  Réfs : NXP AN, libfreefare, Flipper mf_desfire, Ridrix DESFire notes.
+//  Crypto via mbedtls (already linked in the firmware: aes/des).
+//  Refs: NXP AN, libfreefare, Flipper mf_desfire, Ridrix DESFire notes.
 // =====================================================================
 #pragma once
 #include <stdint.h>
 #include <string.h>
 #include "mbedtls/aes.h"
-// NB: MBEDTLS_DES_C est désactivé dans le sdkconfig ESP32-S3 de ce core
-// (link error si on appelle mbedtls_des*). On embarque donc un DES autonome
-// ci-dessous pour l'auth DESFire legacy (D40 / 2K3DES). AES reste via mbedtls.
+// NB: MBEDTLS_DES_C is disabled in the ESP32-S3 sdkconfig of this core
+// (link error if mbedtls_des* is called). We embed a standalone DES below
+// for DESFire legacy auth (D40 / 2K3DES). AES stays via mbedtls.
 
-// --- transport défini plus haut dans le .ino (ce header est inclus après) ---
+// --- transport defined above in the .ino (this header is included after) ---
 uint8_t* nfc_transceive_apdu(const uint8_t* apdu, int apdu_len, int* rx_len, int timeout_ms);
 
 // ---- statuts ----
@@ -47,8 +47,8 @@ uint8_t* nfc_transceive_apdu(const uint8_t* apdu, int apdu_len, int* rx_len, int
 typedef enum { DF_KEY_DES, DF_KEY_2K3DES, DF_KEY_AES } DfKeyType;
 
 // ---------------------------------------------------------------------
-//  Envoi d'une commande native brute -> renvoie le statut (>=0),
-//  remplit resp/resp_len (payload APRÈS l'octet de statut). -1 = pas de rép.
+//  Send a raw native command -> returns status (>=0),
+//  fills resp/resp_len (payload AFTER the status byte). -1 = no response.
 // ---------------------------------------------------------------------
 static int df_raw(const uint8_t* frame, int flen, uint8_t* resp, int resp_cap, int* resp_len, int timeout_ms) {
     int rx = 0;
@@ -64,10 +64,10 @@ static int df_raw(const uint8_t* frame, int flen, uint8_t* resp, int resp_cap, i
 }
 
 // ---------------------------------------------------------------------
-//  Commande + data, puis boucle les frames 0xAF (assemble tout le payload).
-//  out_cap = taille réelle du buffer caller ; chaque copie (1re frame +
-//  frames 0xAF) est bornée à out_cap pour ne JAMAIS déborder (la carte
-//  contrôle la longueur de réponse). Renvoie le statut FINAL.
+//  Command + data, then loops 0xAF frames (assembles the full payload).
+//  out_cap = actual caller buffer size; each copy (1st frame + 0xAF frames)
+//  is clamped to out_cap to NEVER overflow (the card controls response
+//  length). Returns the FINAL status.
 // ---------------------------------------------------------------------
 static int df_cmd(uint8_t cmd, const uint8_t* data, int dlen,
                   uint8_t* out, int out_cap, int* out_len, int timeout_ms) {
@@ -100,31 +100,31 @@ static int df_cmd(uint8_t cmd, const uint8_t* data, int dlen,
     return st;
 }
 
-// ---- helpers énumération ----
+// ---- enumeration helpers ----
 static inline int df_select_app(const uint8_t aid[3]) {
     uint8_t out[8]; int ol = 0;
     return df_cmd(DF_CMD_SELECT_APP, aid, 3, out, sizeof(out), &ol, 200);
 }
-// GET_VERSION -> 28 octets (7 HW + 7 SW + 14 UID/batch/prod). Renvoie longueur.
+// GET_VERSION -> 28 bytes (7 HW + 7 SW + 14 UID/batch/prod). Returns length.
 static inline int df_get_version(uint8_t* out28) {
     int ol = 0; int st = df_cmd(DF_CMD_GET_VERSION, NULL, 0, out28, 28, &ol, 300);
     return (st == DF_ST_OK) ? ol : -1;
 }
-// GET_APPLICATION_IDS -> N*3 octets. Renvoie nombre d'AIDs (>=0) ou -1.
+// GET_APPLICATION_IDS -> N*3 bytes. Returns AID count (>=0) or -1.
 static inline int df_get_app_ids(uint8_t* out, int out_cap) {
     int ol = 0; int st = df_cmd(DF_CMD_GET_APP_IDS, NULL, 0, out, out_cap, &ol, 300);
     if (st != DF_ST_OK) return -1;
     if (ol > out_cap) ol = out_cap;
     return ol / 3;
 }
-// GET_FILE_IDS -> N octets. Renvoie nombre de fichiers.
+// GET_FILE_IDS -> N bytes. Returns file count.
 static inline int df_get_file_ids(uint8_t* out, int out_cap) {
     int ol = 0; int st = df_cmd(DF_CMD_GET_FILE_IDS, NULL, 0, out, out_cap, &ol, 300);
     if (st != DF_ST_OK) return -1;
     if (ol > out_cap) ol = out_cap;
     return ol;
 }
-// GET_FILE_SETTINGS(fid) -> settings. Renvoie longueur.
+// GET_FILE_SETTINGS(fid) -> settings. Returns length.
 static inline int df_get_file_settings(uint8_t fid, uint8_t* out, int out_cap) {
     int ol = 0; int st = df_cmd(DF_CMD_GET_FILE_SETTINGS, &fid, 1, out, out_cap, &ol, 200);
     if (st != DF_ST_OK) return -1;
@@ -132,14 +132,14 @@ static inline int df_get_file_settings(uint8_t fid, uint8_t* out, int out_cap) {
     return ol;
 }
 
-// ---- Lecture du CONTENU des fichiers (necessite les droits d'acces adequats,
-//      ex. apres df_auth_* ; les fichiers "free read" passent sans auth). --------
-#define DF_CMD_READ_DATA     0xBD   // fichiers data (standard/backup)
-#define DF_CMD_GET_VALUE     0x6C   // fichiers value
-#define DF_CMD_READ_RECORDS  0xBB   // fichiers record (linear/cyclic)
+// ---- File CONTENT reading (requires appropriate access rights,
+//      e.g. after df_auth_*; "free read" files work without auth). --------
+#define DF_CMD_READ_DATA     0xBD   // data files (standard/backup)
+#define DF_CMD_GET_VALUE     0x6C   // value files
+#define DF_CMD_READ_RECORDS  0xBB   // record files (linear/cyclic)
 
-// Lit jusqu'a 'length' octets d'un fichier data. offset/length sur 3 octets LE.
-// Retourne le nb d'octets lus (<0 si erreur/permission refusee).
+// Read up to 'length' bytes from a data file. offset/length as 3-byte LE.
+// Returns number of bytes read (<0 on error/permission denied).
 static inline int df_read_data(uint8_t fid, uint32_t offset, uint32_t length, uint8_t* out, int out_cap) {
     uint8_t p[7];
     p[0] = fid;
@@ -150,7 +150,7 @@ static inline int df_read_data(uint8_t fid, uint32_t offset, uint32_t length, ui
     if (ol > out_cap) ol = out_cap;
     return ol;
 }
-// Lit la valeur (int32 LE) d'un fichier value.
+// Read value (int32 LE) from a value file.
 static inline int df_get_value(uint8_t fid, int32_t* val) {
     uint8_t out[8]; int ol = 0;
     int st = df_cmd(DF_CMD_GET_VALUE, &fid, 1, out, sizeof(out), &ol, 300);
@@ -159,8 +159,8 @@ static inline int df_get_value(uint8_t fid, int32_t* val) {
                      ((uint32_t)out[2] << 16) | ((uint32_t)out[3] << 24));
     return 0;
 }
-// Lit 'num' records d'un fichier record (recsize connu via GET_FILE_SETTINGS).
-// offset/num sur 3 octets LE. Retourne le nb d'octets lus.
+// Read 'num' records from a record file (recsize known via GET_FILE_SETTINGS).
+// offset/num as 3-byte LE. Returns number of bytes read.
 static inline int df_read_records(uint8_t fid, uint32_t offset, uint32_t num, uint8_t* out, int out_cap) {
     uint8_t p[7];
     p[0] = fid;
@@ -180,7 +180,7 @@ static inline void df_rotl1(const uint8_t* in, uint8_t* out, int n) {
     out[n - 1] = in[0];
 }
 
-// AES-128 CBC (mbedtls met à jour iv en place = dernier bloc chiffré/entrée)
+// AES-128 CBC (mbedtls updates iv in place = last encrypted/input block)
 static void df_aes_cbc(bool enc, const uint8_t key[16], uint8_t iv[16],
                        const uint8_t* in, uint8_t* out, int len) {
     mbedtls_aes_context c; mbedtls_aes_init(&c);
@@ -192,8 +192,8 @@ static void df_aes_cbc(bool enc, const uint8_t key[16], uint8_t iv[16],
 }
 
 // ---------------------------------------------------------------------
-//  DES autonome (bit-array, non optimisé — appelé qques fois pour l'auth).
-//  Tables standard FIPS 46-3. Validé host contre TripleDES de référence.
+//  Standalone DES (bit-array, unoptimized -- called a few times for auth).
+//  Standard FIPS 46-3 tables. Validated on host against reference TripleDES.
 // ---------------------------------------------------------------------
 static const uint8_t DES_IP[64] = {
   58,50,42,34,26,18,10,2, 60,52,44,36,28,20,12,4, 62,54,46,38,30,22,14,6,
@@ -246,7 +246,7 @@ static void des_bits_to_bytes(const uint8_t* bits, uint8_t* b, int nbytes) {
 static void des_permute(const uint8_t* in, const uint8_t* table, int n, uint8_t* out) {
     for (int i = 0; i < n; i++) out[i] = in[table[i] - 1];
 }
-// key[8] -> 16 sous-clés de 48 bits (bit-array)
+// key[8] -> 16 subkeys of 48 bits (bit-array)
 static void des_keyschedule(const uint8_t key[8], uint8_t sub[16][48]) {
     uint8_t kb[64], pc1[56]; des_bytes_to_bits(key, kb, 8);
     des_permute(kb, DES_PC1, 56, pc1);
@@ -260,7 +260,7 @@ static void des_keyschedule(const uint8_t key[8], uint8_t sub[16][48]) {
         des_permute(cd, DES_PC2, 48, sub[r]);
     }
 }
-// bloc 8 o, decrypt=1 => sous-clés inversées
+// 8-byte block, decrypt=1 => subkeys reversed
 static void des_crypt(const uint8_t in[8], uint8_t sub[16][48], int decrypt, uint8_t out[8]) {
     uint8_t bits[64], ip[64]; des_bytes_to_bits(in, bits, 8);
     des_permute(bits, DES_IP, 64, ip);
@@ -288,10 +288,10 @@ static void des_crypt(const uint8_t in[8], uint8_t sub[16][48], int decrypt, uin
     des_bits_to_bytes(fp, out, 8);
 }
 
-// DESFire "legacy" (D40) : la couche PCD utilise le DÉCHIFFREMENT DES dans
-// les DEUX sens (convention libfreefare MCD_SEND/RECEIVE = decipher).
-// CBC "à la DESFire" : bloc ^= iv ; decrypt ; iv = résultat (texte clair).
-// key 8 o = single DES ; key 16 o = 2K3DES (K1,K2,K1) decrypt EDE.
+// DESFire "legacy" (D40): the PCD layer uses DES DECRYPTION in BOTH
+// directions (libfreefare MCD_SEND/RECEIVE convention = decipher).
+// DESFire-style CBC: block ^= iv; decrypt; iv = result (plaintext).
+// key 8 B = single DES; key 16 B = 2K3DES (K1,K2,K1) decrypt EDE.
 static void df_des_block_decrypt(const uint8_t* key, int keylen, const uint8_t in[8], uint8_t out[8]) {
     if (keylen == 8) {
         uint8_t sub[16][48]; des_keyschedule(key, sub);
@@ -305,22 +305,22 @@ static void df_des_block_decrypt(const uint8_t* key, int keylen, const uint8_t i
         des_crypt(t2, s1, 1, out);
     }
 }
-// CBC decipher chaîné "DESFire legacy" (send & receive) : voir ci-dessus.
+// Chained CBC decipher "DESFire legacy" (send & receive): see above.
 static void df_des_cbc_dec(const uint8_t* key, int keylen, uint8_t iv[8],
                            const uint8_t* in, uint8_t* out, int len) {
     for (int off = 0; off < len; off += 8) {
         uint8_t tmp[8];
         df_des_block_decrypt(key, keylen, in + off, tmp);
         for (int i = 0; i < 8; i++) out[off + i] = tmp[i] ^ iv[i];
-        memcpy(iv, in + off, 8);   // iv = dernier bloc chiffré reçu/émis
+        memcpy(iv, in + off, 8);   // iv = last encrypted block received/sent
     }
 }
 
 // ---------------------------------------------------------------------
-//  Étape crypto AES pure (testable host) :
-//   enc_rndb (16, du carte) + key + rnda(16) -> token(32) à renvoyer,
-//   et exp_enc_rnda_rot' attendu pour vérifier la réponse carte.
-//   iv_after = dernier bloc chiffré du token (pour déchiffrer la réponse).
+//  Pure AES crypto step (host-testable):
+//   enc_rndb (16, from card) + key + rnda(16) -> token(32) to send back,
+//   and exp_enc_rnda_rot' expected to verify the card response.
+//   iv_after = last encrypted block of the token (to decrypt the response).
 // ---------------------------------------------------------------------
 static void df_aes_build_token(const uint8_t key[16], const uint8_t enc_rndb[16],
                                const uint8_t rnda[16], uint8_t token_out[32],
@@ -330,14 +330,14 @@ static void df_aes_build_token(const uint8_t key[16], const uint8_t enc_rndb[16]
     df_aes_cbc(false, key, iv, enc_rndb, rndb, 16);   // decrypt, iv <- enc_rndb
     uint8_t rndb_rot[16]; df_rotl1(rndb, rndb_rot, 16);
     uint8_t plain[32]; memcpy(plain, rnda, 16); memcpy(plain + 16, rndb_rot, 16);
-    // iv reste = enc_rndb (chaînage CBC continu) -> chiffre le token
-    df_aes_cbc(true, key, iv, plain, token_out, 32);  // iv <- dernier bloc token
+    // iv stays = enc_rndb (continuous CBC chaining) -> encrypt the token
+    df_aes_cbc(true, key, iv, plain, token_out, 32);  // iv <- last token block
     if (rndb_out) memcpy(rndb_out, rndb, 16);
 }
 
 // =====================================================================
-//  AUTHENTIFICATIONS (device : parlent à la vraie carte via df_cmd/df_raw)
-//  Renvoie true si mutuellement authentifié. session_key optionnel (16 o AES).
+//  AUTHENTICATION (device: talks to the real card via df_cmd/df_raw)
+//  Returns true if mutually authenticated. session_key optional (16 B AES).
 // =====================================================================
 extern "C" uint32_t esp_random(void);
 static inline uint32_t df_rand32() { return esp_random(); }
@@ -362,7 +362,7 @@ static bool df_auth_aes(uint8_t keyno, const uint8_t key[16], uint8_t* session_k
     st = df_raw(frame, 33, resp, sizeof(resp), &rl, 400);
     if (st != DF_ST_OK || rl < 16) return false;
 
-    // déchiffre enc(rotl(RndA)) : IV = dernier bloc chiffré du token
+    // decrypt enc(rotl(RndA)): IV = last encrypted block of the token
     uint8_t iv[16]; memcpy(iv, token + 16, 16);
     uint8_t rnda_rot_card[16];
     df_aes_cbc(false, key, iv, resp, rnda_rot_card, 16);
@@ -379,8 +379,8 @@ static bool df_auth_aes(uint8_t keyno, const uint8_t key[16], uint8_t* session_k
     return true;
 }
 
-// DES (D40 legacy 0x0A) et 2K3DES via même flux, 8 octets de challenge.
-static bool df_auth_des(uint8_t keyno, const uint8_t* key, int keylen /*8 ou 16*/) {
+// DES (D40 legacy 0x0A) and 2K3DES via same flow, 8-byte challenge.
+static bool df_auth_des(uint8_t keyno, const uint8_t* key, int keylen /*8 or 16*/) {
     uint8_t buf[32]; int bl = 0;
     uint8_t init[2] = { DF_CMD_AUTH_DES, keyno };
     int st = df_raw(init, 2, buf, sizeof(buf), &bl, 400);
@@ -395,7 +395,7 @@ static bool df_auth_des(uint8_t keyno, const uint8_t* key, int keylen /*8 ou 16*
     uint8_t rnda[8];
     for (int i = 0; i < 8; i += 4) { uint32_t r = df_rand32(); memcpy(rnda + i, &r, 4); }
 
-    // token = decipher-CBC( RndA || RndB' ) avec chaînage legacy (iv = enc_rndb)
+    // token = decipher-CBC( RndA || RndB' ) with legacy chaining (iv = enc_rndb)
     uint8_t plain[16]; memcpy(plain, rnda, 8); memcpy(plain + 8, rndb_rot, 8);
     uint8_t token[16];
     df_des_cbc_dec(key, keylen, iv, plain, token, 16);
@@ -405,15 +405,15 @@ static bool df_auth_des(uint8_t keyno, const uint8_t* key, int keylen /*8 ou 16*
     st = df_raw(frame, 17, resp, sizeof(resp), &rl, 400);
     if (st != DF_ST_OK || rl < 8) return false;
 
-    uint8_t iv2[8]; memcpy(iv2, token + 8, 8);   // dernier bloc chiffré émis
+    uint8_t iv2[8]; memcpy(iv2, token + 8, 8);   // last encrypted block sent
     uint8_t rnda_rot_card[8];
     df_des_cbc_dec(key, keylen, iv2, resp, rnda_rot_card, 8);
     uint8_t rnda_rot[8]; df_rotl1(rnda, rnda_rot, 8);
     return memcmp(rnda_rot_card, rnda_rot, 8) == 0;
 }
 
-// ---- dictionnaire de clés (zéro + SD /evil/nfc/desfire_keys.txt) ----
-// La lecture SD réelle est câblée dans le .ino (accès FS) ; ici on expose
-// juste la clé "usine" tout-à-zéro comme premier essai.
+// ---- key dictionary (zero + SD /evil/nfc/desfire_keys.txt) ----
+// Actual SD reading is wired in the .ino (FS access); here we only expose
+// the factory all-zero key as a first attempt.
 static const uint8_t DF_KEY_ZERO16[16] = {0};
 static const uint8_t DF_KEY_ZERO8[8]   = {0};

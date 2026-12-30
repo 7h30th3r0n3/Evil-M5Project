@@ -17,7 +17,15 @@ namespace evil {
 
 // Per-category accent colour. Uses the project's verified color:: constants (they render
 // correctly in the menu's buffered canvas) so hues are true; two are computed RGB565.
+#if defined(BOARD_PAPERMONO)
+static constexpr Color kCardOn = color::White;   // 1-bit e-paper: the selected card is inverted
+#else
+static constexpr Color kCardOn = 0x2124;
+#endif
 inline Color catColor(uint8_t c) {
+#if defined(BOARD_PAPERMONO)
+  return color::White;   // blue, red or purple accents would come out black
+#endif
   switch (c) {
     case CAT_WIFI:   return color::Blue;     // 0x001F
     case CAT_PORTAL: return color::Purple;   // 0x780F
@@ -52,6 +60,8 @@ class CatMenu : public IMenu {
       : d_(d), items_(items), itemCat_(itemCat), count_(count) { rebuild(); }
 
   void draw() override {
+    const int screen = search_ ? 2 : level_;
+    if (screen != drawnScreen_) { drawnScreen_ = screen; d_.newScreen(); }
     float s = scale();
     static const float kZoomF[5] = { 1.0f, 1.25f, 1.5f, 1.75f, 0.80f };  // default, +1, +2, +3, then -1
     float z = kZoomF[zoom_ % 5];                              // z cycles these; default (0) = current look
@@ -105,7 +115,7 @@ class CatMenu : public IMenu {
       Color acc = catColor(cat);
       int cardH = rowH - (int)(4*s);
       // card
-      d_.fillRoundRect((int)(4*s), y, W - (int)(8*s), cardH, (int)(5*s), on ? 0x2124 : 0x1082);
+      d_.fillRoundRect((int)(4*s), y, W - (int)(8*s), cardH, (int)(5*s), on ? kCardOn : 0x1082);
       if (on) d_.drawRoundRect((int)(4*s), y, W - (int)(8*s), cardH, (int)(5*s), acc);
       // icon chip - fills the card height; icon fills the chip (Material glyphs are padded)
       int chip = cardH - (int)(2*s), chipX = (int)(6*s), chipY = y + (cardH - chip)/2;
@@ -118,14 +128,14 @@ class CatMenu : public IMenu {
       // label (char advance ~6*size px -> truncate on lblSz, not s, so big text never overflows)
       int tx = chipX + chip + (int)(7*s);
       const char* label = (level_ == 0) ? categoryName(cat) : items_[ catItem_[catSel_][idx] ];
-      d_.setText(color::White, on ? 0x2124 : 0x1082, lblSz);
+      d_.setText(color::White, on ? kCardOn : 0x1082, lblSz);
       int rightPad = (level_ == 0) ? (int)(26*s) : (int)(14*s);   // reserve room for the count badge
       int availW = W - tx - rightPad;
       int ty = y + (cardH - (int)(8*lblSz))/2;
       if (on) {   // remember geometry so tick() can marquee a long label (partial redraw, no flicker)
         int fw = d_.textWidth(label);
         selTx_ = tx; selTextY_ = ty; selAvailW_ = availW; selCardH_ = cardH; selY_ = y;
-        selCardBg_ = 0x2124; selLblSz_ = lblSz; selLabel_ = label; selFullW_ = fw;
+        selCardBg_ = kCardOn; selLblSz_ = lblSz; selLabel_ = label; selFullW_ = fw;
         selOverflow_ = (fw > availW + 2);
         int nk = (level_ << 20) | sel;
         if (nk != marqKey_) { marqKey_ = nk; marqOff_ = 0; marqHold_ = 10; }
@@ -136,7 +146,7 @@ class CatMenu : public IMenu {
       // count badge (category level) - bigger now
       if (level_ == 0) {
         char cnt[8]; snprintf(cnt, sizeof cnt, "%d", catCount_[idx]);
-        d_.setText(on ? acc : color::DarkGray, on ? 0x2124 : 0x1082, cntSz);
+        d_.setText(on ? acc : color::DarkGray, on ? kCardOn : 0x1082, cntSz);
         int bw = d_.textWidth(cnt) + (int)(9*s);
         d_.text(W - bw, y + (cardH - (int)(8*cntSz))/2, cnt);
       }
@@ -150,7 +160,7 @@ class CatMenu : public IMenu {
       int thumbY = trkY + (trkH - thumbH) * first / (n - rows > 0 ? (n - rows) : 1);
       d_.fillRect(trkX, thumbY, bw, thumbH, 0xE71C);             // near-white thumb
     }
-    d_.flush();
+    d_.flushLazy();
   }
 
   int handle(Nav n) override {
@@ -286,7 +296,7 @@ class CatMenu : public IMenu {
       int idx = first + r, y = top + r * rowH; bool on = (idx == fsel_);
       int mi = filt_[idx]; uint8_t cat = itemCat_[mi]; Color acc = catColor(cat);
       int cardH = rowH - (int)(4*s);
-      d_.fillRoundRect((int)(4*s), y, W - (int)(8*s), cardH, (int)(5*s), on ? 0x2124 : 0x1082);
+      d_.fillRoundRect((int)(4*s), y, W - (int)(8*s), cardH, (int)(5*s), on ? kCardOn : 0x1082);
       if (on) d_.drawRoundRect((int)(4*s), y, W - (int)(8*s), cardH, (int)(5*s), acc);
       int chip = cardH - (int)(2*s), chipX = (int)(6*s), chipY = y + (cardH - chip)/2;
       d_.fillRoundRect(chipX, chipY, chip, chip, (int)(4*s), on ? acc : 0x18E3);
@@ -294,7 +304,7 @@ class CatMenu : public IMenu {
       const uint32_t* bm = moduleMatIcon(items_[mi]); if (!bm) bm = categoryMatIcon(cat);
       drawMatIcon(d_, bm, chipX + ioff, chipY + ioff, isz, on ? color::Black : acc);
       int tx = chipX + chip + (int)(7*s);
-      d_.setText(color::White, on ? 0x2124 : 0x1082, lblSz);
+      d_.setText(color::White, on ? kCardOn : 0x1082, lblSz);
       int maxc = (W - tx - (int)(10*s)) / (int)(6*lblSz); if (maxc < 1) maxc = 1;
       char buf[48]; int k = 0; const char* label = items_[mi];
       for (; label[k] && k < maxc && k < 47; k++) buf[k] = label[k]; buf[k] = 0;
@@ -306,7 +316,7 @@ class CatMenu : public IMenu {
     d_.setText(color::Yellow, color::Black, sbSz);
     char line[52]; snprintf(line, sizeof line, "Search: %s_", query_);
     d_.text((int)(5*s), by + (int)(1*s), line);
-    d_.flush();
+    d_.flushLazy();
   }
 
   Display& d_;
@@ -320,6 +330,7 @@ class CatMenu : public IMenu {
   int     nCat_ = 0;
   int     level_ = 0;     // 0 = categories, 1 = modules
   int     catSel_ = 0, modSel_ = 0;
+  int     drawnScreen_ = -1;   // 0 = categories, 1 = modules, 2 = search
   // search ('s' filter) + zoom ('z') state
   bool    search_ = false;
   char    query_[40] = {0}; int qlen_ = 0;

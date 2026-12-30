@@ -12,7 +12,7 @@
 // rest of the firmware stays device-agnostic; a facade drawJpg primitive would
 // restore full agnosticism here too.
 #include <M5Unified.h>   // M5.Display + M5Canvas (portable; was M5Cardputer.h which the P4 toolchain lacks)
-#include <SD.h>
+#include "../../core/sd_card.h"
 #include <math.h>
 #include <time.h>
 #include "gps_core.h"        // GpsCore + gpsx::GeoCtx/geoLoad/geoCheck/geoLogEvent/geoDistM/geoFree

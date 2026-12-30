@@ -27,8 +27,8 @@ namespace evil {
 // REAL-TIME: each AP carries a last-seen timestamp and the histogram counts only APs
 // heard within a sliding window (kApTtlMs). An AP that stops beaconing ages out and its
 // bar drops - previously the dedup was permanent (g_cnt only ever incremented), so a
-// once-seen AP stayed counted forever even after power-off (user: "ne perd jamais les
-// wifi qu'il a vu, c'est cense etre en temps reel"). We credit each AP's REAL channel
+// once-seen AP stayed counted forever even after power-off (user: "never loses the
+// wifi it has seen, it's supposed to be real-time"). We credit each AP's REAL channel
 // (DS Param Set), deduped by BSSID.
 namespace chanvis_detail {
 static constexpr int kMaxAps = 160;

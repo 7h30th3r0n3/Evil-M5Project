@@ -7,6 +7,16 @@
 namespace evil {
 
 struct Theme {
+#if defined(BOARD_PAPERMONO)
+  // 1-bit e-paper: navy and green both come out black, so bars and the selected line are inverted.
+  Color taskbarBg      = color::White;
+  Color taskbarText    = color::Black;
+  Color taskbarDivider = color::White;
+  Color menuBg         = color::Black;
+  Color menuSelBg      = color::White;
+  Color menuTextFocus  = color::Black;
+  Color menuTextUnfoc  = color::White;
+#else
   Color taskbarBg      = color::Navy;
   Color taskbarText    = color::Green;
   Color taskbarDivider = color::Purple;
@@ -14,6 +24,7 @@ struct Theme {
   Color menuSelBg      = color::Navy;
   Color menuTextFocus  = color::Green;
   Color menuTextUnfoc  = color::White;
+#endif
 };
 
 Theme& theme();

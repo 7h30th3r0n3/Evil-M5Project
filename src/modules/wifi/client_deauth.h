@@ -19,7 +19,7 @@
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <esp_task_wdt.h>
-#include <SD.h>
+#include "../../core/sd_card.h"
 #include <cstring>
 #include <cstdio>
 #include <set>

@@ -7,7 +7,7 @@
 // parsePcapMultiHS) so the shared single-AP pcap_hs.h (used by Aircrack) is left
 // untouched. Device-agnostic (no radio; SD only).
 #include <Arduino.h>
-#include <SD.h>
+#include "../../core/sd_card.h"
 #include <esp_task_wdt.h>
 #include <vector>
 #include "../../core/module.h"

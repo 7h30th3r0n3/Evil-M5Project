@@ -56,9 +56,9 @@ static int split(const String& line, String* tok, int maxTok) {
 }
 
 // V1 g_wigleLastCode/g_wigleLastMsg: last upload result, persisted across module
-// re-entry (static, 0 RAM boot), shown as the dashboard "Dernier :" line.
+// re-entry (static, 0 RAM boot), shown as the dashboard "Last:" line.
 static int    g_lastCode = 0;
-static String g_lastMsg  = "(aucun upload)";
+static String g_lastMsg  = "(no upload)";
 
 static void listSessions(std::vector<String>& out) {
   fs::File dir = storage().open("/evil/wardriving", "r", false);
@@ -301,15 +301,15 @@ class WigleModule : public Module {
   // V1 wigleUpload(): multipart stream with adaptive heap pacing. Blocking with
   // a progress bar (an upload is inherently blocking); BACK aborts.
   int upload(Display& d, const char* csvPath, String& outMsg) {
-    if (WiFi.status() != WL_CONNECTED) { outMsg = "WiFi non connecte"; return -10; }
+    if (WiFi.status() != WL_CONNECTED) { outMsg = "WiFi not connected"; return -10; }
     fs::File cf = storage().open("/evil/wardriving/wigle.txt", "r", false);
     if (!cf) { outMsg = "No wigle.txt (apiname:apitoken)"; return -1; }
     String creds = cf.readStringUntil('\n'); cf.close(); creds.trim();
     if (creds.indexOf(':') < 0) { outMsg = "wigle.txt invalide"; return -2; }
     String auth = wgl::b64((const uint8_t*)creds.c_str(), creds.length()); creds = "";
-    if (!auth.length()) { outMsg = "Base64 echec"; return -5; }
+    if (!auth.length()) { outMsg = "Base64 failed"; return -5; }
     fs::File up = storage().open(csvPath, "r", false);
-    if (!up) { outMsg = "CSV introuvable"; return -3; }
+    if (!up) { outMsg = "CSV not found"; return -3; }
     size_t fsz = up.size();
     const char* boundary = "----EvilCardputerWigle";
     String fname = String(csvPath); int sl = fname.lastIndexOf('/'); if (sl >= 0) fname = fname.substring(sl + 1);
@@ -324,13 +324,13 @@ class WigleModule : public Module {
     uint32_t blk = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
     if (ESP.getFreeHeap() < 62000 || blk < 20000) {
       up.close();
-      outMsg = "Heap insuffisant (" + String(ESP.getFreeHeap() / 1024) + "k, bloc " + String(blk / 1024) + "k) - reboot puis upload direct";
+      outMsg = "Low heap (" + String(ESP.getFreeHeap() / 1024) + "k, block " + String(blk / 1024) + "k) - reboot, then upload first";
       return -11;
     }
     d.clear(color::Black); d.setText(color::Cyan, color::Black, lay::body(d)); d.text(lay::px(d, 8), lay::px(d, 52), "Connecting TLS..."); d.flush();
     bool tls = client.connect("api.wigle.net", 443);
     if (!tls) { delay(400); tls = client.connect("api.wigle.net", 443); }   // one retry: transient alloc may free
-    if (!tls) { up.close(); outMsg = "TLS echec (heap " + String(ESP.getFreeHeap() / 1024) + "k, bloc " + String(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024) + "k)"; return -4; }
+    if (!tls) { up.close(); outMsg = "TLS failed (heap " + String(ESP.getFreeHeap() / 1024) + "k, block " + String(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024) + "k)"; return -4; }
     client.print("POST /api/v2/file/upload HTTP/1.1\r\nHost: api.wigle.net\r\n");
     client.print("Authorization: Basic " + auth + "\r\nAccept: application/json\r\nUser-Agent: Evil-Cardputer\r\n");
     client.print("Content-Type: multipart/form-data; boundary=" + String(boundary) + "\r\n");
@@ -351,7 +351,7 @@ class WigleModule : public Module {
         lastDraw = millis(); int pct = fsz ? (int)(wrote * 100 / fsz) : 100; if (pct > 100) pct = 100;
         d.fillRect(bx + lay::px(d, 1), by + lay::px(d, 1), (bw - lay::px(d, 2)) * pct / 100, bh - lay::px(d, 2), color::Green);
         char l[40]; snprintf(l, sizeof l, "Uploading %d%%  %u/%u B", pct, (unsigned)wrote, (unsigned)fsz);
-        d.setText(color::White, color::Black, lay::body(d)); d.text(bx, lay::px(d, 52), l); d.text(bx, by + bh + lay::px(d, 4), "BKSP=annuler"); d.flush();
+        d.setText(color::White, color::Black, lay::body(d)); d.text(bx, lay::px(d, 52), l); d.text(bx, by + bh + lay::px(d, 4), "BKSP=cancel"); d.flush();
         in->update(); if (in->next() == Nav::BACK) { txErr = true; break; }
       }
     }
@@ -368,7 +368,7 @@ class WigleModule : public Module {
     Serial.printf("[WIGLE] fsz=%u wrote=%u clen=%u early=%d txErr=%d code=%d minHeap=%u\n", (unsigned)fsz, (unsigned)wrote, (unsigned)clen, earlyResp, txErr, code, (unsigned)(minHeap == 0xFFFFFFFF ? 0 : minHeap));
     Serial.print("[WIGLE] resp: "); Serial.println(body.substring(0, 320));
     bool ok = (body.indexOf("\"success\":true") >= 0) || (body.indexOf("\"success\": true") >= 0);
-    outMsg = "HTTP " + String(code) + (ok ? " OK" : (code == 200 ? " (verifier)" : " ECHEC"));
+    outMsg = "HTTP " + String(code) + (ok ? " OK" : (code == 200 ? " (check it)" : " FAILED"));
     return code;
   }
 
@@ -382,7 +382,7 @@ class WigleModule : public Module {
     bool wifiOk = (WiFi.status() == WL_CONNECTED);
     bool tokOk = (bool)storage().exists("/evil/wardriving/wigle.txt");
     char b[48];
-    d.setText(wifiOk ? color::Green : color::Red, color::Black, lay::body(d)); snprintf(b, sizeof b, "WiFi    : %s", wifiOk ? "connecte" : "non connecte"); d.text(lay::px(d, 6), lay::px(d, 22), uifit::clampX(d, b, lay::px(d, 6)).c_str());
+    d.setText(wifiOk ? color::Green : color::Red, color::Black, lay::body(d)); snprintf(b, sizeof b, "WiFi    : %s", wifiOk ? "connected" : "not connected"); d.text(lay::px(d, 6), lay::px(d, 22), uifit::clampX(d, b, lay::px(d, 6)).c_str());
     d.setText(tokOk ? color::Green : color::Red, color::Black, lay::body(d)); snprintf(b, sizeof b, "Token   : %s", tokOk ? "OK" : "ABSENT"); d.text(lay::px(d, 6), lay::px(d, 34), uifit::clampX(d, b, lay::px(d, 6)).c_str());
     d.setText(color::White, color::Black, lay::body(d)); snprintf(b, sizeof b, "Sessions: %d CSV", (int)sessions_.size()); d.text(lay::px(d, 6), lay::px(d, 46), uifit::clampX(d, b, lay::px(d, 6)).c_str());
     // Short endpoint: the full "/api/v2/file/upload" path (32 ch) clipped on the big-font 320x240
@@ -390,7 +390,7 @@ class WigleModule : public Module {
     d.setText(color::DarkGray, color::Black, lay::body(d)); d.text(lay::px(d, 6), lay::px(d, 58), "-> api.wigle.net");
     // V1: last-upload synthesis line, green on 200, grey when none, red otherwise.
     Color cc = (wgl::g_lastCode == 200) ? color::Green : (wgl::g_lastCode == 0 ? color::DarkGray : color::Red);
-    d.setText(cc, color::Black, lay::body(d)); d.text(lay::px(d, 6), lay::px(d, 72), uifit::clampX(d, "Dernier : " + wgl::g_lastMsg, lay::px(d, 6)).c_str());
+    d.setText(cc, color::Black, lay::body(d)); d.text(lay::px(d, 6), lay::px(d, 72), uifit::clampX(d, "Last: " + wgl::g_lastMsg, lay::px(d, 6)).c_str());
     d.setText(color::White, color::Black, lay::body(d)); d.text(lay::px(d, 6), d.height() - lay::px(d, 20), narrow ? (tokOk ? "ENTER=sessions" : "need wigle.txt") : (tokOk ? "ENTER=sessions/upload" : "-> /evil/wardriving/wigle.txt")); d.text(lay::px(d, 6), d.height() - lay::px(d, 10), "DEL=back"); d.flush();
   }
   // V1 'no session' = wgSelect("Wigle - no session", {Rescan, Back}).

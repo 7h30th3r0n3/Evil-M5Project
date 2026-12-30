@@ -11,7 +11,7 @@
 //    else                       -> inert stub (Core2 classic-ESP32, UNCHANGED)
 // ===========================================================================
 #if defined(BOARD_TAB5)
-// --- Tab5 (ESP32-P4 + ESP32-C6) : LED-B-GONE over the C6 GATT client ---------
+// --- P4 (ESP32-P4 + ESP32-C6) : LED-B-GONE over the C6 GATT client -----------
 // Faithful port of the NimBLE module: same 11 family encoders, same scope/RSSI/
 // family gates, same pixel-exact screens and state machine. The BLE data layer
 // is the only thing swapped: BLEScan -> C6BLE scan, BLEClient -> C6BLE::Client,
@@ -384,7 +384,7 @@ class LedBGoneModule : public Module {
   int sweepIdx_ = 0, sweepOk_ = 0, sweepKo_ = 0, sweepSkip_ = 0;
   std::vector<int> stormIdx_; size_t stormCur_ = 0; uint32_t stormFrames_ = 0;
   int setSel_ = 0, setLast_ = -1;
-  bool panelConnected_ = false; uint8_t pHue_ = 0, pBri_ = 0x80; bool pOn_ = true; String pLast_ = "pret";
+  bool panelConnected_ = false; uint8_t pHue_ = 0, pBri_ = 0x80; bool pOn_ = true; String pLast_ = "ready";
   ledbg::ScanCB cb_;
   C6BLE::Client client_;
 
@@ -491,11 +491,11 @@ class LedBGoneModule : public Module {
     using namespace ledbg;
     Display& d = ctx.display;
     int N = (int)g_targets.size();
-    if (ctx.nav == Nav::BACK || ctx.key == '\b') { lg("OFF sweep aborted"); toBanner(ctx, "OFF sweep fini",
+    if (ctx.nav == Nav::BACK || ctx.key == '\b') { lg("OFF sweep aborted"); toBanner(ctx, "OFF sweep done",
         (String("OK ") + sweepOk_ + "  KO " + sweepKo_ + "  skip " + sweepSkip_).c_str(), TXT_FOC, LIST); return Tick::CONTINUE; }
     if (sweepIdx_ >= N) {
       lg(String("OFF sweep done OK=") + sweepOk_ + " KO=" + sweepKo_ + " skip=" + sweepSkip_);
-      toBanner(ctx, "OFF sweep fini",
+      toBanner(ctx, "OFF sweep done",
         (String("OK ") + sweepOk_ + "  KO " + sweepKo_ + "  skip " + sweepSkip_).c_str(), TXT_FOC, LIST);
       return Tick::CONTINUE;
     }
@@ -540,8 +540,8 @@ class LedBGoneModule : public Module {
     using namespace ledbg;
     Display& d = ctx.display;
     if (ctx.nav == Nav::BACK || ctx.key == '\b') { lg(String("STORM done frames=") + stormFrames_);
-      toBanner(ctx, "STORM fini", (String(stormFrames_) + " trames").c_str(), TXT_FOC, LIST, 800); return Tick::CONTINUE; }
-    if (stormIdx_.empty()) { toBanner(ctx, "STORM", "aucune cible dans le scope", color::Red, LIST, 1000); return Tick::CONTINUE; }
+      toBanner(ctx, "STORM done", (String(stormFrames_) + " frames").c_str(), TXT_FOC, LIST, 800); return Tick::CONTINUE; }
+    if (stormIdx_.empty()) { toBanner(ctx, "STORM", "no target in scope", color::Red, LIST, 1000); return Tick::CONTINUE; }
     Target& x = g_targets[stormIdx_[stormCur_ % stormIdx_.size()]];
     if (doConnect(client_, x)) {
       delay(150);
@@ -571,7 +571,7 @@ class LedBGoneModule : public Module {
           if (board().input->next() == Nav::BACK || board().input->nextChar() == '\b') {
             client_.disconnect();
             lg(String("STORM done frames=") + stormFrames_);
-            toBanner(ctx, "STORM fini", (String(stormFrames_) + " trames").c_str(), TXT_FOC, LIST, 800);
+            toBanner(ctx, "STORM done", (String(stormFrames_) + " frames").c_str(), TXT_FOC, LIST, 800);
             return Tick::CONTINUE;
           }
         }
@@ -588,7 +588,7 @@ class LedBGoneModule : public Module {
     using namespace ledbg;
     Target& x = g_targets[sel_];
     lg(String("panel ") + x.name + " [" + FAM_LBL[x.fam] + "]");
-    if (!doConnect(client_, x)) { toBanner(ctx, "Panel", "connexion echec", color::Red, LIST, 800); return; }
+    if (!doConnect(client_, x)) { toBanner(ctx, "Panel", "connect failed", color::Red, LIST, 800); return; }
     delay(150);
     if (x.fam == FAM_SP110E) {
       uint16_t e2 = findValHandle("ffe2");
@@ -596,7 +596,7 @@ class LedBGoneModule : public Module {
       if (e2 != 0xFFFF) { uint8_t i0[] = {0x01,0x00}; client_.write(e2,i0,2,false); delay(50); }
       if (e1 != 0xFFFF) { uint8_t i1[] = {0x01,0xB7,0xE3,0xD5}; client_.write(e1,i1,4,false); delay(50); }
     }
-    pHue_ = 0; pBri_ = 0x80; pOn_ = true; pLast_ = "pret"; panelConnected_ = true;
+    pHue_ = 0; pBri_ = 0x80; pOn_ = true; pLast_ = "ready"; panelConnected_ = true;
     st_ = PANEL; drawPanel(ctx.display, x);
   }
   static void hsv(uint8_t hue, uint8_t& r, uint8_t& g, uint8_t& bl) {
@@ -625,7 +625,7 @@ class LedBGoneModule : public Module {
     } else if (ctx.nav == Nav::UP || ctx.nav == Nav::SELECT) {  // bright + (wraps); SELECT too so the 2-button StickS3 (no UP) can brighten
       pBri_ = (pBri_ >= 0xE0) ? 0x20 : pBri_ + 0x20;
       uint8_t b[24]; int n = encBright(x.fam, b, pBri_); send("lum", b, n); redraw = true;
-    } else if (ctx.key == 'k') { pLast_ = "squat (connexion gardee)"; lg("panel squat"); redraw = true; }
+    } else if (ctx.key == 'k') { pLast_ = "squat (link kept)"; lg("panel squat"); redraw = true; }
     if (redraw) drawPanel(ctx.display, x);
     return Tick::CONTINUE;
   }
@@ -1059,7 +1059,7 @@ class LedBGoneModule : public Module {
   int sweepIdx_ = 0, sweepOk_ = 0, sweepKo_ = 0, sweepSkip_ = 0;
   std::vector<int> stormIdx_; size_t stormCur_ = 0; uint32_t stormFrames_ = 0;
   int setSel_ = 0, setLast_ = -1;
-  bool panelConnected_ = false; uint8_t pHue_ = 0, pBri_ = 0x80; bool pOn_ = true; String pLast_ = "pret";
+  bool panelConnected_ = false; uint8_t pHue_ = 0, pBri_ = 0x80; bool pOn_ = true; String pLast_ = "ready";
   ledbg::ScanCB cb_;
   BLEClient* client_ = nullptr;
   BLEScan*   scan_ = nullptr;
@@ -1168,11 +1168,11 @@ class LedBGoneModule : public Module {
     using namespace ledbg;
     Display& d = ctx.display;
     int N = (int)g_targets.size();
-    if (ctx.nav == Nav::BACK || ctx.key == '\b') { lg("OFF sweep aborted"); toBanner(ctx, "OFF sweep fini",
+    if (ctx.nav == Nav::BACK || ctx.key == '\b') { lg("OFF sweep aborted"); toBanner(ctx, "OFF sweep done",
         (String("OK ") + sweepOk_ + "  KO " + sweepKo_ + "  skip " + sweepSkip_).c_str(), TXT_FOC, LIST); return Tick::CONTINUE; }
     if (sweepIdx_ >= N) {
       lg(String("OFF sweep done OK=") + sweepOk_ + " KO=" + sweepKo_ + " skip=" + sweepSkip_);
-      toBanner(ctx, "OFF sweep fini",
+      toBanner(ctx, "OFF sweep done",
         (String("OK ") + sweepOk_ + "  KO " + sweepKo_ + "  skip " + sweepSkip_).c_str(), TXT_FOC, LIST);
       return Tick::CONTINUE;
     }
@@ -1217,8 +1217,8 @@ class LedBGoneModule : public Module {
     using namespace ledbg;
     Display& d = ctx.display;
     if (ctx.nav == Nav::BACK || ctx.key == '\b') { lg(String("STORM done frames=") + stormFrames_);
-      toBanner(ctx, "STORM fini", (String(stormFrames_) + " trames").c_str(), TXT_FOC, LIST, 800); return Tick::CONTINUE; }
-    if (stormIdx_.empty()) { toBanner(ctx, "STORM", "aucune cible dans le scope", color::Red, LIST, 1000); return Tick::CONTINUE; }
+      toBanner(ctx, "STORM done", (String(stormFrames_) + " frames").c_str(), TXT_FOC, LIST, 800); return Tick::CONTINUE; }
+    if (stormIdx_.empty()) { toBanner(ctx, "STORM", "no target in scope", color::Red, LIST, 1000); return Tick::CONTINUE; }
     Target& x = g_targets[stormIdx_[stormCur_ % stormIdx_.size()]];
     if (doConnect(client_, x)) {
       delay(150);
@@ -1248,7 +1248,7 @@ class LedBGoneModule : public Module {
           if (board().input->next() == Nav::BACK || board().input->nextChar() == '\b') {
             client_->disconnect();
             lg(String("STORM done frames=") + stormFrames_);
-            toBanner(ctx, "STORM fini", (String(stormFrames_) + " trames").c_str(), TXT_FOC, LIST, 800);
+            toBanner(ctx, "STORM done", (String(stormFrames_) + " frames").c_str(), TXT_FOC, LIST, 800);
             return Tick::CONTINUE;
           }
         }
@@ -1265,7 +1265,7 @@ class LedBGoneModule : public Module {
     using namespace ledbg;
     Target& x = g_targets[sel_];
     lg(String("panel ") + x.name + " [" + FAM_LBL[x.fam] + "]");
-    if (!doConnect(client_, x)) { toBanner(ctx, "Panel", "connexion echec", color::Red, LIST, 800); return; }
+    if (!doConnect(client_, x)) { toBanner(ctx, "Panel", "connect failed", color::Red, LIST, 800); return; }
     delay(150);
     if (x.fam == FAM_SP110E) {
       BLERemoteCharacteristic* e2 = findChar(client_, BLEUUID((uint16_t)0xFFE2));
@@ -1273,7 +1273,7 @@ class LedBGoneModule : public Module {
       if (e2) { uint8_t i0[] = {0x01,0x00}; e2->writeValue(i0,2,false); delay(50); }
       if (e1) { uint8_t i1[] = {0x01,0xB7,0xE3,0xD5}; e1->writeValue(i1,4,false); delay(50); }
     }
-    pHue_ = 0; pBri_ = 0x80; pOn_ = true; pLast_ = "pret"; panelConnected_ = true;
+    pHue_ = 0; pBri_ = 0x80; pOn_ = true; pLast_ = "ready"; panelConnected_ = true;
     st_ = PANEL; drawPanel(ctx.display, x);
   }
   static void hsv(uint8_t hue, uint8_t& r, uint8_t& g, uint8_t& bl) {
@@ -1302,7 +1302,7 @@ class LedBGoneModule : public Module {
     } else if (ctx.nav == Nav::UP || ctx.nav == Nav::SELECT) {  // bright + (wraps); SELECT too so the 2-button StickS3 (no UP) can brighten
       pBri_ = (pBri_ >= 0xE0) ? 0x20 : pBri_ + 0x20;
       uint8_t b[24]; int n = encBright(x.fam, b, pBri_); send("lum", b, n); redraw = true;
-    } else if (ctx.key == 'k') { pLast_ = "squat (connexion gardee)"; lg("panel squat"); redraw = true; }
+    } else if (ctx.key == 'k') { pLast_ = "squat (link kept)"; lg("panel squat"); redraw = true; }
     if (redraw) drawPanel(ctx.display, x);
     return Tick::CONTINUE;
   }
@@ -1381,7 +1381,7 @@ class LedBGoneModule : public Module {
 
 }  // namespace evil
 
-#else  // ---- EVIL_BLE_DISABLED and not Tab5 (Core2 / classic ESP32: no Bluedroid BT to fit IRAM) ----
+#else  // ---- EVIL_BLE_DISABLED and not P4 (Core2 / classic ESP32: no Bluedroid BT to fit IRAM) ----
 #include "../../core/module.h"
 namespace evil {
 class LedBGoneModule : public Module {
@@ -1392,4 +1392,4 @@ class LedBGoneModule : public Module {
   Tick loop(Context&) override { return Tick::DONE; }
 };
 }  // namespace evil
-#endif  // BOARD_TAB5 / EVIL_BLE_DISABLED backend select
+#endif  // P4 / EVIL_BLE_DISABLED backend select

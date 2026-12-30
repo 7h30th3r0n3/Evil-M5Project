@@ -219,7 +219,7 @@ class DeadDropModule : public Module {
     html += "<h3>Upload a File</h3>";
     // #73: the NATIVE multipart <form> is now the PRIMARY path. A captive-portal mini-browser
     // runs JS but sandboxes XHR/FileReader, so the old JS-only upload silently dropped the
-    // picked file ("on selectionne un fichier mais il n'est pas pris en compte"). A real form
+    // picked file ("we select a file but it is not taken into account"). A real form
     // POST is delivered natively by the webview and always carries the file. The JS block
     // below is a progressive enhancement (live progress bar) that falls back to this native
     // submit on any error.

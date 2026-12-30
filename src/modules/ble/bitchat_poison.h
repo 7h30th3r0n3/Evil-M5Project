@@ -658,7 +658,7 @@ class BitchatPoisonModule : public Module {
     // we hold one link and only reconnect if it truly drops - V1 behaviour).
     if (!cli_->isConnected() || !chr_) {
       if (cli_->isConnected()) cli_->disconnect();
-      if (!connectPeer()) { failStreak_++; if (action_ == A_IMG_BOMB) status(ctx, "Image bomb", (String("reconnect ") + failStreak_ + "/3 (cible crashee?)").c_str(), color::Orange); delay(250); return Tick::CONTINUE; }
+      if (!connectPeer()) { failStreak_++; if (action_ == A_IMG_BOMB) status(ctx, "Image bomb", (String("reconnect ") + failStreak_ + "/3 (target crashed?)").c_str(), color::Orange); delay(250); return Tick::CONTINUE; }
       failStreak_ = 0;
     }
     bcp::Phantom sp = bcp::makePhantom();                      // fresh identity each packet

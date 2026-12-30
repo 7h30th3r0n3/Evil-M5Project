@@ -137,9 +137,11 @@ class SettingsModule : public Module {
     {"Sound",                     TOGGLE,     "soundOn",           0,   0, 1,   1,  nullptr},
     {"LED",                       TOGGLE,     "ledOn",             0,   0, 1,   1,  nullptr},
     {"Categorized menu",          TOGGLE,     "menu_categorized",  1,   0, 1,   1,  nullptr},
+#if !defined(BOARD_PAPERMONO)   // no port to plug a GPS in
     {"Set GPS Baudrate",          ACTION,     nullptr,             0,   0, 0,   0,  "baud"},
     {"GPS Diagnostics",           ACTION,     nullptr,             0,   0, 0,   0,  "gpsdiag"},
     {"Set GPS Port",              ACTION,     nullptr,             0,   0, 0,   0,  "gpsport"},  // pick a device Port A / ADV pair
+#endif
     {"Set Startup Image",         FILEPICK_T, "startupImage",      0,   0, 0,   0,  "/evil/img"},
     {"Set Startup Volume",        ACTION,     nullptr,             0,   0, 0,   0,  "volume"},
     {"Set Startup Sound",         FILEPICK_T, "startupSound",      0,   0, 0,   0,  "/evil/audio"},
@@ -158,6 +160,7 @@ class SettingsModule : public Module {
     {"Power: Dim after",          VALUE,      "dim_after",         0,   0, 600, 10, nullptr},
     {"Power: Dim level",          VALUE,      "dim_level",         10,  1, 100, 5,  nullptr},
     {"Power: Sleep after",        VALUE,      "sleep_after",       0,   0, 3600,30, nullptr},
+#if !defined(BOARD_PAPERMONO)   // nor an ESP32-C5
     // V2 / PINGEQUA ADV rev: dedicated ESP32-C5 UART pins. Saved to config.txt on SD and
     // re-applied when the ESP32C5 Serial module next opens (and persisted across boots).
     // -1 = default (shared HAT UART, current wiring). New board rev: RX G6 / TX G5 / reset G4.
@@ -172,6 +175,7 @@ class SettingsModule : public Module {
     // AP stream over UART2 and log it into the SAME CSV/netStore as the host 2.4GHz scan. Needs a C5 on
     // the C5 UART pins above. OFF (default) = host 2.4GHz only; nothing opens the C5 UART. cfg c5_uart_ward.
     {"C5 5GHz Wardriving",        TOGGLE,     "c5_uart_ward",      0,   0, 1,   1,  nullptr},
+#endif
   };
   static int itemCount() { return (int)(sizeof(kItems) / sizeof(kItems[0])); }
 

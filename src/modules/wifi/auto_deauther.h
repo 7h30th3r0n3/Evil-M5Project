@@ -23,7 +23,7 @@
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <esp_task_wdt.h>
-#include <SD.h>
+#include "../../core/sd_card.h"
 #include <string.h>
 #include <ctype.h>
 #include "../../core/module.h"

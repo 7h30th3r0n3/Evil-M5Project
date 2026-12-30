@@ -489,8 +489,8 @@ inline bool evil_wpa2_extract_by_bssid(const String &path, const uint8_t targetB
   if (!(gh[0]==0xD4 && gh[1]==0xC3 && gh[2]==0xB2 && gh[3]==0xA1)) { f.close(); return false; }
   bool gotM1 = false, gotM2 = false; uint64_t replay_m1 = 0;
   // #83 fix: a 2KB record buffer on the loopTask's 8KB stack (on top of run()'s
-  // PcapHsEntry[12] + the hs struct) overflowed the stack canary = "crash toujours
-  // au lancement" the moment a pcap was selected. parsePcapMultiHS already heap-allocs
+  // PcapHsEntry[12] + the hs struct) overflowed the stack canary = "always crashes
+  // at launch" the moment a pcap was selected. parsePcapMultiHS already heap-allocs
   // its copy; do the same here instead of putting it on the stack.
   uint8_t* rec = (uint8_t*)malloc(EVIL_WPA2_MAX_PCAPREC);
   if (!rec) { f.close(); return false; }

@@ -160,7 +160,7 @@ class SelectNetworkModule : public Module {
 
   // anchorH = the band height the bars sit at the bottom of (full rowH on 1-line boards;
   // the first line's height on the 2-line small-panel layout, so the bars ride up to line 1).
-  void drawRssiBars(Display& d, int x, int y, int32_t rssi, int anchorH) {
+  void drawRssiBars(Display& d, int x, int y, int32_t rssi, int anchorH, Color fg) {
     int lvl = rssi > -65 ? 4 : rssi > -75 ? 3 : rssi > -85 ? 2 : rssi > -95 ? 1 : 0;
     const int bw = lay::px(d, 2), gap = lay::px(d, 1), h0 = lay::px(d, 3);
     for (int i = 0; i < 4; ++i) {
@@ -168,16 +168,17 @@ class SelectNetworkModule : public Module {
       int bx = x + i * (bw + gap);
       int by = y + (anchorH - lay::px(d, 2)) - h;
       // V1 uses TFT_GREEN for active bars and menuTextUnFocusedColor for inactive (ino L4458).
-      d.fillRect(bx, by, bw, h, i < lvl ? color::Green : theme().menuTextUnfoc);
+      lay::signalBar(d, bx, by, bw, h, i < lvl, theme().menuTextUnfoc, fg);
     }
   }
 
-  void drawLockIcon(Display& d, int x, int y, bool locked) {
+  void drawLockIcon(Display& d, int x, int y, bool locked, Color fg) {
     if (!locked) return;
-    d.drawRoundRect(x, y + lay::px(d, 2), lay::px(d, 8), lay::px(d, 6), lay::px(d, 1), color::White);
-    d.drawLine(x + lay::px(d, 2), y + lay::px(d, 2), x + lay::px(d, 2), y, color::White);
-    d.drawLine(x + lay::px(d, 5), y + lay::px(d, 2), x + lay::px(d, 5), y, color::White);
-    d.drawLine(x + lay::px(d, 2), y, x + lay::px(d, 5), y, color::White);
+    const Color c = lay::rowInk(color::White, fg);
+    d.drawRoundRect(x, y + lay::px(d, 2), lay::px(d, 8), lay::px(d, 6), lay::px(d, 1), c);
+    d.drawLine(x + lay::px(d, 2), y + lay::px(d, 2), x + lay::px(d, 2), y, c);
+    d.drawLine(x + lay::px(d, 5), y + lay::px(d, 2), x + lay::px(d, 5), y, c);
+    d.drawLine(x + lay::px(d, 2), y, x + lay::px(d, 5), y, c);
   }
 
   String truncateToWidth(Display& d, String s, int maxW) {
@@ -211,7 +212,7 @@ class SelectNetworkModule : public Module {
     if (start > maxStart) start = maxStart;
 
     d.fillRect(0, 0, listW, listH, theme().menuBg);
-    if (n_ == 0) {   // S6: don't leave an all-black screen with no feedback (user: incohérent vs "No probes"/"No creds")
+    if (n_ == 0) {   // S6: don't leave an all-black screen with no feedback (user: inconsistent vs "No probes"/"No creds")
       d.setText(theme().menuTextUnfoc, theme().menuBg, lay::body(d));
       lay::centered(d, "No networks.", listH / 2 - lay::px(d, 10), theme().menuTextUnfoc, theme().menuBg, lay::body(d));
       lay::centered(d, "Run Scan WiFi first.", listH / 2 + lay::px(d, 4), theme().menuTextUnfoc, theme().menuBg, lay::body(d));
@@ -229,8 +230,8 @@ class SelectNetworkModule : public Module {
       if (focused) d.fillRect(0, y, listW, rowH(d), theme().menuSelBg);
 
       int iconX = leftPad(d);
-      drawRssiBars(d, iconX, y, rssi_[i], d.width() < 240 ? lay::px(d, 12) : rowH(d));   // small panels: bars ride on line 1
-      drawLockIcon(d, iconX + lay::px(d, 12), y + lay::px(d, 1), locked_[i]);
+      drawRssiBars(d, iconX, y, rssi_[i], d.width() < 240 ? lay::px(d, 12) : rowH(d), fg);   // small panels: bars ride on line 1
+      drawLockIcon(d, iconX + lay::px(d, 12), y + lay::px(d, 1), locked_[i], fg);
       int textX = leftPad(d) + iconW(d);
       // SSID size. On the Cardputer (scale 1.0) keep the 1.5 title size that matches the main menu
       // (reference device, byte-for-byte unchanged). On taller screens (scale > 1) drop to body size.

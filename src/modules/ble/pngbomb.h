@@ -1,7 +1,7 @@
 #pragma once
 // PNG decompression bomb : 6000x6000 1-bit grayscale (solid).
 // Fichier 4459 octets -> bitmap ARGB_8888 decode = 144 Mo (OutOfMemoryError non catche cote
-// client Android BitChat : ImageMessageItem/FullScreenImageViewer decodent sans inSampleSize
+// Android BitChat client: ImageMessageItem/FullScreenImageViewer decode without inSampleSize
 // et ne catchent pas OOM ; >100 Mo = crash RecordingCanvas). Genere hors-ligne (zlib).
 static const unsigned int PNGBOMB_LEN = 4459;
 static const unsigned char PNGBOMB[4459] = {

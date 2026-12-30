@@ -20,7 +20,7 @@ static void pbVarintField(String& out, uint8_t tag, uint32_t val) {
 static void pbStringField(String& out, uint8_t tag, const String& s) {
   out += (char)tag; pbLen(out, s.length()); out += s;
 }
-// CastMessage avec payload STRING : v=0, src, dst, namespace, payload_type=0, payload_utf8
+// CastMessage with STRING payload: v=0, src, dst, namespace, payload_type=0, payload_utf8
 static String buildMsg(const String& src, const String& dst, const String& ns, const String& payload) {
   String m;
   pbVarintField(m, 0x08, 0);        // protocol_version = CASTV2_1_0
@@ -77,7 +77,7 @@ static const char* NS_YTMDX = "urn:x-cast:com.google.youtube.mdx";
 static const char* YT_APPID = "233637DE";   // YouTube receiver
 
 // --- Etape A : LAUNCH YouTube via Cast v2 + recup du screenId (persistant) ---
-// Ferme la TLS Cast avant de rendre (sequentiel -> 1 seule TLS a la fois, heap-safe).
+// Close the Cast TLS before returning (sequential -> 1 TLS at a time, heap-safe).
 static bool castGetScreenId(IPAddress ip, String& screenId, String& log) {
   if (WiFi.status() != WL_CONNECTED) { log = "WiFi not connected"; return false; }
   WiFiClientSecure c;
@@ -97,7 +97,7 @@ static bool castGetScreenId(IPAddress ip, String& screenId, String& log) {
       int p = pl.indexOf("\"transportId\":\""); if (p >= 0) { p += 15; transport = pl.substring(p, pl.indexOf('"', p)); break; }
     }
   }
-  if (!transport.length()) { log += "M2 pas de transportId"; c.stop(); return false; }
+  if (!transport.length()) { log += "M2 no transportId"; c.stop(); return false; }
   log += "M2 launch OK; "; Serial.println("[CV2] M2 app lancee transport=" + transport);
   sendMsg(c, SRC, transport, NS_CONN, "{\"type\":\"CONNECT\"}");
   sendMsg(c, SRC, transport, NS_YTMDX, "{\"type\":\"getMdxSessionStatus\"}");
@@ -108,7 +108,7 @@ static bool castGetScreenId(IPAddress ip, String& screenId, String& log) {
     int p = pl.indexOf("\"screenId\":\""); if (p >= 0) { p += 12; screenId = pl.substring(p, pl.indexOf('"', p)); break; }
   }
   c.stop();                                    // ferme Cast : l'app reste vivante ~qq s
-  if (!screenId.length()) { log += "M3 pas de screenId"; return false; }
+  if (!screenId.length()) { log += "M3 no screenId"; return false; }
   log += "M3 screenId OK; "; Serial.println("[CV2] M3 screenId=" + screenId.substring(0, 12) + "...");
   return true;
 }
@@ -118,7 +118,7 @@ static String ytExtract(const String& s, const char* pre) {   // valeur entre gu
   int p = s.indexOf(pre); if (p < 0) return "";
   p += strlen(pre); int e = s.indexOf('"', p); return (e < 0) ? "" : s.substring(p, e);
 }
-// Session Lounge reutilisable : bind une fois, puis envoie plusieurs commandes.
+// Reusable Lounge session: bind once, then send multiple commands.
 struct LoungeSession { String base, sid, gsess; uint32_t rid = 0, ofs = 0; bool ok = false; };
 
 static bool castLoungeBind(const String& screenId, LoungeSession& se) {
@@ -151,7 +151,7 @@ static bool castLoungeBind(const String& screenId, LoungeSession& se) {
   return se.ok;
 }
 // Envoie une commande Lounge (sc = setPlaylist/play/pause/next/previous/seekTo...).
-// `extra` = parametres req0_* additionnels (sans & initial), optionnel.
+// `extra` = additional req0_* parameters (without leading &), optional.
 static int castLoungeCmd(LoungeSession& se, const String& sc, const String& extra = "") {
   if (!se.ok) return -1;
   se.rid++; se.ofs++;
@@ -218,7 +218,7 @@ static bool castV2StopApp(IPAddress ip) {   // ferme l'app en cours (retour Back
   return castV2ReceiverCmd(ip, "{\"type\":\"STOP\",\"requestId\":4}");
 }
 
-// Flow complet : Cast v2 (launch+screenId) PUIS Lounge (token+bind+setPlaylist).
+// Full flow: Cast v2 (launch+screenId) THEN Lounge (token+bind+setPlaylist).
 static int flingYouTube(IPAddress ip, const String& videoId, String& log) {
   String screenId;
   if (!castGetScreenId(ip, screenId, log)) return -2;

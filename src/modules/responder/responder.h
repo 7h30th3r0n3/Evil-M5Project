@@ -283,7 +283,7 @@ class ResponderModule : public Module {
     int ps = llmnr_.parsePacket();
     if (ps <= 0) return;
     uint8_t buf[300]; int len = llmnr_.read(buf, sizeof(buf));
-    Serial.printf("[LLMNR] paquet %d octets received\n", len);
+    Serial.printf("[LLMNR] packet, %d bytes received\n", len);
     if (len < 12) return;
     uint16_t flags = (buf[2] << 8) | buf[3], qd = (buf[4] << 8) | buf[5], an = (buf[6] << 8) | buf[7];
     if ((flags & 0x8000) || qd == 0 || an != 0) return;
@@ -339,7 +339,7 @@ class ResponderModule : public Module {
                 if (sl >= 64 && pk[0] == 0xFE && pk[1] == 'S' && pk[2] == 'M' && pk[3] == 'B')
                   handleSmb2(pk, sl);
                 else if (sl >= 4 && pk[0] == 0xFF && pk[1] == 'S' && pk[2] == 'M' && pk[3] == 'B') {
-                  Serial.println(F("Paquet SMBv1 received."));
+                  Serial.println(F("SMBv1 packet received."));
                   handleSmb1(pk, sl);
                 }
               }

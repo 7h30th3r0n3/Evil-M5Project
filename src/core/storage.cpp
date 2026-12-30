@@ -1,5 +1,5 @@
 #include "storage.h"
-#include <SD.h>
+#include "sd_card.h"
 #ifdef EVIL_HAS_LFS          // only SD-less boards (sticks) link LittleFS; keeps SD boards' size
 #include <LittleFS.h>        // unchanged (LittleFS adds ~31KB and the CYD/Cardputer are near full)
 #include "evil_seed.h"       // embedded essential-file seeder (portal page, wordlist) for sticks
@@ -28,30 +28,50 @@ fs::FS& evilFS() { return SD; }   // SD-only boards: byte-identical to the pre-L
 // SPI SD init: 80 idle clocks with CS high to wake the card, then CMD0 (GO_IDLE_STATE).
 // A present card answers R1 with bit7 clear (0x01 = idle); an empty slot leaves MISO high
 // (0xFF, no response). Runs at 400 kHz on the board's SD pins; leaves CS deasserted.
-static bool sdCardResponds(const Pins& p) {
+static bool sdCardResponds(const Pins& p, SPIClass& spi) {
   if (p.sd_cs < 0) return false;
   pinMode(p.sd_cs, OUTPUT);
   digitalWrite(p.sd_cs, HIGH);
-  SPI.beginTransaction(SPISettings(400000, MSBFIRST, SPI_MODE0));
-  for (int i = 0; i < 10; i++) SPI.transfer(0xFF);   // >=74 clocks, CS high
+  spi.beginTransaction(SPISettings(400000, MSBFIRST, SPI_MODE0));
+  for (int i = 0; i < 10; i++) spi.transfer(0xFF);
   digitalWrite(p.sd_cs, LOW);
-  const uint8_t cmd0[] = {0x40, 0, 0, 0, 0, 0x95};   // CMD0 + valid CRC7
-  for (uint8_t b : cmd0) SPI.transfer(b);
+  const uint8_t cmd0[] = {0x40, 0, 0, 0, 0, 0x95};
+  for (uint8_t b : cmd0) spi.transfer(b);
   uint8_t r1 = 0xFF;
-  for (int i = 0; i < 8; i++) { r1 = SPI.transfer(0xFF); if (!(r1 & 0x80)) break; }
+  for (int i = 0; i < 8; i++) { r1 = spi.transfer(0xFF); if (!(r1 & 0x80)) break; }
   digitalWrite(p.sd_cs, HIGH);
-  SPI.transfer(0xFF);                                 // trailing clocks to release the bus
-  SPI.endTransaction();
+  spi.transfer(0xFF);
+  spi.endTransaction();
   return r1 != 0xFF && !(r1 & 0x80);
 }
 
+// The SPI bus the SD card sits on. P4X: SPI2 (FSPI) corrupts data on LP GPIOs 7/8/10, so use SPI3 (HSPI).
+#if defined(BOARD_COREP4X)
+static SPIClass spi3(HSPI);
+static SPIClass& sdBus() { return spi3; }
+#else
+static SPIClass& sdBus() { return SPI; }
+#endif
+
+#if defined(BOARD_PAPERMONO)
+// CLK, CMD, D0..D3 of the 4-bit slot. board_core2.cpp has already switched its power on.
+static bool sdMount() { SD_MMC.setPins(13, 12, 11, 10, 9, 8); return SD_MMC.begin("/sd", false, false, SDMMC_FREQ_DEFAULT, 8); }
+#endif
+
 bool Storage::begin() {
+#if defined(BOARD_PAPERMONO)
+  sd_ = sdMount();
+  sdStatus_ = sd_ ? SdStatus::Mounted : boardSdInserted() ? SdStatus::Unreadable : SdStatus::Absent;
+  Serial.printf("[SD] native 4-bit slot: %s\n", sd_ ? "mounted" : sdStatus_ == SdStatus::Absent ? "no card" : "card present but UNREADABLE (format FAT32?)");
+#else
   const Pins& p = board().pins;
   // NOTE (Tab5): this SPI path mounts + READS the microSD, but hardware WRITES do not persist on
   // this unit (SPI write unreliable) and native SDMMC won't init (send_op_cond 0x107 - no CMD/DAT
   // pull-ups). Reads work (config/images/wordlists); SD-logging modules open OK but their files
   // stay empty. Tracked as a separate Tab5 hardware issue.
-  if (p.sd_sck >= 0) SPI.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
+  Serial.printf("[SD] pins cs=%d sck=%d miso=%d mosi=%d\n", p.sd_cs, p.sd_sck, p.sd_miso, p.sd_mosi);
+  SPIClass& sdSpi = sdBus();
+  if (p.sd_sck >= 0) sdSpi.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
   // A single SD.begin at 40MHz mounts intermittently (sd=0 some boots -> config,
   // startup image and sound silently skipped). V1 retries 40MHz until it sticks, so it
   // always runs at full speed. V2 previously fell back to 25/16/4MHz on the FIRST 40MHz
@@ -64,26 +84,28 @@ bool Storage::begin() {
     const uint32_t seq[] = {40000000UL, 40000000UL, 40000000UL, 25000000UL, 16000000UL, 4000000UL};
     const int nseq = sizeof(seq) / sizeof(seq[0]);
     for (int attempt = 0; attempt < nseq && !sd_; ++attempt) {
-      sd_ = SD.begin((uint8_t)p.sd_cs, SPI, seq[attempt]);
+      Serial.printf("[SD] try %d @ %luMHz\n", attempt, (unsigned long)(seq[attempt]/1000000UL));
+      sd_ = SD.begin((uint8_t)p.sd_cs, sdSpi, seq[attempt]);
+      Serial.printf("[SD] try %d result=%d\n", attempt, sd_);
       if (sd_) { sdHz = seq[attempt]; break; }
-      SD.end();                         // reset the bus before retrying a marginal card
-      SPI.end();
+      SD.end();
+      sdSpi.end();
       delay(120);
-      if (p.sd_sck >= 0) SPI.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
+      if (p.sd_sck >= 0) sdSpi.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
     }
     Serial.printf("[SD] %s at %lu MHz\n", sd_ ? "mounted" : "FAILED", (unsigned long)(sdHz / 1000000UL));
     if (sd_) {
       sdStatus_ = SdStatus::Mounted;
     } else {
-      // Mount failed: is the slot empty, or is there a card we just cannot read?
-      SD.end(); SPI.end(); delay(20);
-      if (p.sd_sck >= 0) SPI.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
-      sdStatus_ = sdCardResponds(p) ? SdStatus::Unreadable : SdStatus::Absent;
+      SD.end(); sdSpi.end(); delay(20);
+      if (p.sd_sck >= 0) sdSpi.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
+      sdStatus_ = sdCardResponds(p, sdSpi) ? SdStatus::Unreadable : SdStatus::Absent;
       Serial.printf("[SD] not mounted: %s\n",
                     sdStatus_ == SdStatus::Unreadable ? "card present but UNREADABLE (format FAT32?)"
                                                       : "no card detected");
     }
   }
+#endif
   // No SD card (absent, or an SD-less board like the sticks): mount the internal-flash
   // LittleFS and use it for the whole /evil tree, so config/portals/logs still work. Only on
   // boards that opted into LittleFS (EVIL_HAS_LFS) -> SD boards stay byte-identical and small.
@@ -120,6 +142,11 @@ void Storage::ensureSkeleton() {
 
 void Storage::ensureMounted() {
   if (sd_ || lfs_) return;                 // a filesystem is already up -> nothing to do
+#if defined(BOARD_PAPERMONO)
+  if (millis() - lastMountTry_ < 1500) return;
+  lastMountTry_ = millis();
+  if (boardSdInserted() && sdMount()) { sd_ = true; sdStatus_ = SdStatus::Mounted; ensureSkeleton(); }
+#else
   const Pins& p = board().pins;
   if (p.sd_cs < 0) return;                 // no SD slot on this board
   uint32_t now = millis();
@@ -130,12 +157,13 @@ void Storage::ensureMounted() {
   static const uint32_t seq[] = {25000000UL, 16000000UL, 4000000UL, 40000000UL};
   uint32_t hz = seq[lazyIdx_ & 3]; lazyIdx_++;
   SD.end();                                // release any half-open state before retrying
-  if (p.sd_sck >= 0) SPI.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
-  if (SD.begin((uint8_t)p.sd_cs, SPI, hz)) {
+  if (p.sd_sck >= 0) sdBus().begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
+  if (SD.begin((uint8_t)p.sd_cs, sdBus(), hz)) {
     sd_ = true; sdStatus_ = SdStatus::Mounted;
     Serial.printf("[SD] late-mounted at %lu MHz\n", (unsigned long)(hz / 1000000UL));
     ensureSkeleton();                      // a just-inserted blank card still gets the /evil tree
   }
+#endif
 }
 
 bool Storage::exists(const char* path) { ensureMounted(); return fsReady() && evilFS().exists(path); }
@@ -271,6 +299,11 @@ void Storage::cfgSetStr(const char* key, const String& v) {
   cfgLoad(key, v); cfgPersistKey(key, v);                   // RAM + persist to SD
 }
 int    Storage::cfgInt(const char* key, int def) {
+#if defined(BOARD_PAPERMONO)
+  // Pins saved on this card by another device drive the screen, the radio or a button here, and there is no
+  // port for a GPS or an ESP32-C5 anyway.
+  if (!strncmp(key, "gps_", 4) || !strncmp(key, "c5_", 3)) return def;
+#endif
   String* p = cfgFind(key); return p ? (int)p->toInt() : def;
 }
 void   Storage::cfgSetInt(const char* key, int v) { cfgSetStr(key, String(v)); }
