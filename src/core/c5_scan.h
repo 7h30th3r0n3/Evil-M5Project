@@ -13,7 +13,8 @@
 #include "netstore.h"
 #include "storage.h"
 #include "board.h"
-#include "c5_uart.h"
+#include "module.h"
+#include "c5_companion.h"
 
 namespace evil {
 namespace c5scan {
@@ -52,39 +53,47 @@ inline bool enabled() { return storage().cfgInt("c5_uart_ward", 0) != 0; }
 inline int mergeC5Scan(uint32_t timeoutMs = 2500) {
   if (!enabled()) return 0;
 
-  static HardwareSerial c5(2);   // UART2 (GPS owns UART1); same wiring as Wardriving
-  c5uart::PinPair c5pins{-1, -1};
-  if (!c5uart::openDualRadio(c5, &c5pins, /*useCache=*/true)) return 0;
-  c5uart::startWardStream(c5);
+  c5comp::CompanionSession session;
+  if (!session.enterDualRadio(/*usePinCache=*/true, /*sendStopOnExit=*/true)) return 0;
+  // Host S3 already swept 2.4 GHz; focus the wired C5 companion exclusively on 5 GHz.
+  session.startWardStream(/*offload5gOnly=*/true);
 
-  char line[168]; int pos = 0; int added = 0;
-  uint32_t t0 = millis();
-  while (millis() - t0 < timeoutMs) {
-    while (c5.available()) {
-      char c = (char)c5.read();
-      if (c == '\r') continue;
-      if (c == '\n') {
-        line[pos] = 0;
-        if (pos > 5 && strncmp(line, "WARD|", 5) == 0) {
-          char bs[20], ss[34], en[16], ch[8], rs[8]; uint8_t mac[6];
-          if (field(line, "|bssid=", bs, sizeof bs) && parseMac(bs, mac)) {
-            if (!field(line, "|ssid=",  ss, sizeof ss)) ss[0] = 0;
-            if (!field(line, "|enc=",   en, sizeof en)) en[0] = 0;
-            if (!field(line, "|ap_ch=", ch, sizeof ch)) ch[0] = 0;
-            if (!field(line, "|rssi=",  rs, sizeof rs)) rs[0] = 0;
-            NetEntry ne;
-            ne.ssid = ss; ne.rssi = atoi(rs); ne.channel = atoi(ch);
-            memcpy(ne.bssid, mac, 6); ne.enc = encToAuth(en);
-            if (netStore().addOrUpdate(ne)) added++;
-          }
-        }
-        pos = 0;
-      } else if (pos + 1 < (int)sizeof(line)) line[pos++] = c; else pos = 0;
+  // Legacy v1 companion 25-channel 5 GHz SCAN (16 DFS passive x 120ms + 9 active)
+  // takes ~2.7-3.0s before emitting its summary table; widen window automatically
+  // and finish early once the post-sweep burst settles.
+  const bool isLegacyV1 = session.isLegacyCompanionNoWardUart();
+  const uint32_t effectiveTimeoutMs =
+      (isLegacyV1 && timeoutMs < 3800U) ? 3800U : timeoutMs;
+
+  int added = 0;
+  int postSweepRows = 0;
+  uint32_t lastRowMs = 0U;
+  const uint32_t t0 = millis();
+  while ((millis() - t0) < effectiveTimeoutMs) {
+    evilWdtFeed();
+    const uint32_t now = millis();
+    const size_t n = session.drainWardAps(640U, [&](const c5proto::WardApRecord& ap) {
+      NetEntry ne;
+      ne.ssid = ap.ssid;
+      ne.rssi = ap.rssi;
+      ne.channel = ap.apCh;
+      memcpy(ne.bssid, ap.bssid, 6);
+      ne.enc = ap.netAuth;
+      if (netStore().addOrUpdate(ne)) added++;
+    }, /*legacyRescanIntervalMs=*/0U);
+    if (n > 0U) {
+      lastRowMs = now;
+      if ((now - t0) >= 2400U) postSweepRows += static_cast<int>(n);
+    } else if (isLegacyV1 && postSweepRows > 0 && (now - lastRowMs) >= 220U) {
+      break;
     }
     delay(2);
   }
-  c5uart::closeQuiet(c5, c5pins, c5uart::currentBoardDesc().isCardputerAdv, /*sendStop=*/true);
-  Serial.printf("[C5SCAN] merged %d new AP(s) from wired C5 (dual-band)\n", added);
+
+  char peerLabel[40];
+  c5proto::formatIdentityLabel(session.identity(), session.baud(), peerLabel, sizeof(peerLabel));
+  session.exit();
+  Serial.printf("[C5SCAN] merged %d new 5GHz AP(s) via %s\n", added, peerLabel);
   return added;
 }
 

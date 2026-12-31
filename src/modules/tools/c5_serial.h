@@ -20,7 +20,7 @@
 #include "../../core/module.h"
 #include "../../core/board.h"
 #include "../../core/storage.h"   // storage().cfgInt for the c5_rx/c5_tx/c5_rst overrides
-#include "../../core/c5_uart.h"
+#include "../../core/c5_companion.h"
 #include "../../core/theme.h"
 #include "../../core/layout.h"  // responsive layout helpers (lay::)
 
@@ -50,8 +50,8 @@ class C5SerialModule : public Module {
 
     buffered_ = d.beginBuffer(16);   // V1 full-screen M5Canvas (16bpp), falls back
 
-    // Side-effect-free probe (PING / INFO, never STOP) across resolved candidates.
-    // Strict C5 response validation rejects GNSS NMEA lines on shared HAT pins.
+    // Side-effect-free probe on shared UART2 (keeps GPS UART1 isolated) + >=448B IDENT negotiation.
+    session_.exit();
     const c5uart::BoardUartDesc desc = c5uart::currentBoardDesc();
     const int cfgRx = storage().cfgInt("c5_rx", -1);
     int cfgTx = storage().cfgInt("c5_tx", -1);
@@ -66,23 +66,25 @@ class C5SerialModule : public Module {
 
     uiHeader(d, "Checking ESP32C5"); footer(d, "probing PING / INFO");
     delay(200);
-    c5uart::ArduinoSerialHal hal(Serial1);
-    bool present = false;
-    for (size_t i = 0; i < nCand; ++i) {
-      if (i > 0) {
-        uiHeader(d, "Auto-detect C5");
-        char pr[28]; snprintf(pr, sizeof(pr), "probing RX%d TX%d", cands[i].rx, cands[i].tx);
-        footer(d, pr);
+    struct ProbeUiCtx { C5SerialModule* self; Display* disp; } uiCtx{this, &d};
+    auto onProbeStep = [](c5uart::PinPair pair, size_t idx, void* raw) {
+      auto* ctx = static_cast<ProbeUiCtx*>(raw);
+      // Do NOT overwrite rxPin_/txPin_ before a probe succeeds so an unwired board
+      // retains cands[0] (Cardputer-ADV dedicated RX6/TX5) instead of trailing RX15/TX13 GNSS pins.
+      if (idx > 0U) {
+        ctx->self->uiHeader(*ctx->disp, "Auto-detect C5");
+        char pr[28];
+        snprintf(pr, sizeof(pr), "probing RX%d TX%d", pair.rx, pair.tx);
+        ctx->self->footer(*ctx->disp, pr);
       }
-      const bool keepG5High = desc.isCardputerAdv && (cands[i].tx == 5);
-      if (c5uart::probePair(hal, cands[i], 700, 2, keepG5High)) {
-        rxPin_ = cands[i].rx; txPin_ = cands[i].tx;
-        present = true; started_ = true;
-        lastRxBlink_ = millis();
-        break;
-      }
-    }
-    if (!present) {
+    };
+    const bool present = session_.enterInteractive(onProbeStep, &uiCtx, /*preferHighBaud=*/false);
+    if (present) {
+      rxPin_ = session_.pins().rx;
+      txPin_ = session_.pins().tx;
+      started_ = true;
+      lastRxBlink_ = millis();
+    } else {
       int y = uiHeader(d, "ESP32C5 ERROR");
       d.setText(color::Red, theme().menuBg, lay::body(d)); d.text(0, y, d.width() < 240 ? "TX ok, no RX." : "TX ok but no RX from C5.");
       d.setText(theme().menuTextUnfoc, theme().menuBg, lay::body(d));
@@ -91,7 +93,11 @@ class C5SerialModule : public Module {
         if (rst >= 0) snprintf(pinl, sizeof(pinl), "Tried RX%d TX%d RST%d", rxPin_, txPin_, rst);
         else          snprintf(pinl, sizeof(pinl), "Tried RX%d TX%d", rxPin_, txPin_); }
       d.text(0, y + lay::px(d, 10), pinl);
-      d.text(0, y + lay::px(d, 20), "Check GND, C5 TX->RX,");   // device-agnostic (CoreS3/Core2/...)
+      if (desc.isCardputerAdv) {
+        d.text(0, y + lay::px(d, 20), d.width() < 240 ? "Check C5 seating," : "Check Scout Cap / C5 seating,");
+      } else {
+        d.text(0, y + lay::px(d, 20), "Check GND, C5 TX->RX,");
+      }
       d.text(0, y + lay::px(d, 30), d.width() < 240 ? "C5 power. (cfg c5_rx)" : "C5 power. (c5_rx/c5_tx cfg)");
       footer(d, "BACKSPACE");
       delay(2500);
@@ -109,7 +115,7 @@ class C5SerialModule : public Module {
     Display& d = ctx.display;
     // Menu shows no RX text; drain to drive the RX-activity blink (V1 c5_poll_uart).
     bool rx = false;
-    while (started_ && Serial1.available()) { Serial1.read(); rx = true; }
+    while (started_ && ser().available()) { ser().read(); rx = true; }
     if (rx) lastRxBlink_ = millis();
 
     if (ctx.nav == Nav::BACK || ctx.key == '\b') return Tick::DONE;   // V1 BACKSPACE exits menu
@@ -126,13 +132,12 @@ class C5SerialModule : public Module {
   void exit(Context& ctx) override {
     Display& d = ctx.display;
     if (buffered_) { d.endBuffer(); buffered_ = false; }
-    if (started_) {
-      // Entry probe is read-only (PING/INFO), so slave scan state is preserved as-is.
-      // Send QUIET when a C5 answered so companion firmware drops its TX pin back to Hi-Z
-      // immediately (safely ignored on stock slave_unified_C5 firmware), then restore
-      // Cardputer-ADV GPIO5 HIGH so the HAT POWER_EN rail stays powered.
-      if (present_) { Serial1.print("QUIET\n"); delay(30); }
-      Serial1.end();
+    if (session_.isActive()) {
+      session_.exit();
+      started_ = false;
+    } else if (started_) {
+      if (present_) { ser().print("QUIET\n"); delay(30); }
+      ser().end();
       const bool isAdv = c5uart::currentBoardDesc().isCardputerAdv;
       c5uart::restorePinsAfterEnd({rxPin_, txPin_}, isAdv && (txPin_ == 5));
       started_ = false;
@@ -150,7 +155,8 @@ class C5SerialModule : public Module {
   static const char* const kItems[];
 
   // ===================== Utils =====================
-  void flushInput() { uint32_t t = millis(); while (millis() - t < 50) { while (Serial1.available()) Serial1.read(); delay(1); } }
+  HardwareSerial& ser() { return session_.serial(); }
+  void flushInput() { uint32_t t = millis(); while (millis() - t < 50) { while (ser().available()) ser().read(); delay(1); } }
 
   static void trimInplace(char* s) {
     if (!s) return;
@@ -189,6 +195,10 @@ class C5SerialModule : public Module {
   }
 
   const char* modeStr() {
+    if (session_.isLegacyCompanionNoWardUart()) {
+      if (ward_on_) return "MODE: WARD (v1 115200)";
+      return "MODE: SCAN (v1 115200)";
+    }
     if (ward_on_) return "MODE: WARDRIVING";
     if (sniff_on_ && !deauth_on_) return "MODE: SNIFF";
     if (deauth_on_) return "MODE: DEAUTH+SCAN";
@@ -233,7 +243,8 @@ class C5SerialModule : public Module {
     int W = d.width();
     d.clear(theme().menuBg);
     d.fillRect(0, 0, W, lay::px(d, 16), theme().menuSelBg);
-    d.setText(theme().menuTextFocus, theme().menuSelBg, lay::title(d)); d.text(lay::px(d, 3), lay::px(d, 1), "ESP32C5");
+    const char* hdrTitle = session_.isScoutCap() ? "Scout Cap" : "ESP32C5";
+    d.setText(theme().menuTextFocus, theme().menuSelBg, lay::title(d)); d.text(lay::px(d, 3), lay::px(d, 1), hdrTitle);
     d.setText(theme().menuTextFocus, theme().menuSelBg, lay::body(d));
     char bb[20]; snprintf(bb, sizeof(bb), "Band:%s", band_); d.text(W - lay::px(d, 52), lay::px(d, 4), bb);
     const int cy = lay::px(d, 20);
@@ -250,7 +261,8 @@ class C5SerialModule : public Module {
     int W = d.width(), H = d.height();
     d.clear(theme().menuBg);
     d.fillRect(0, 0, W, lay::px(d, 14), theme().menuSelBg);
-    d.setText(theme().menuTextFocus, theme().menuSelBg, lay::body(d)); d.text(lay::px(d, 3), lay::px(d, 3), d.width() < 240 ? "ESP32C5" : "ESP32C5 Toolkit");   // narrow: short title so it clears the RX/TX readout
+    const char* menuTitle = session_.isScoutCap() ? (d.width() < 240 ? "ScoutCap" : "Scout Cap C5") : (d.width() < 240 ? "ESP32C5" : "ESP32C5 Toolkit");
+    d.setText(theme().menuTextFocus, theme().menuSelBg, lay::body(d)); d.text(lay::px(d, 3), lay::px(d, 3), menuTitle);
     char rt[16]; snprintf(rt, sizeof(rt), "RX%d TX%d", rxPin_, txPin_); d.text(W - lay::px(d, 66), lay::px(d, 3), rt);
     drawChips(d, lay::px(d, 16));
     d.setText(theme().menuTextUnfoc, theme().menuBg, lay::body(d));
@@ -296,12 +308,12 @@ class C5SerialModule : public Module {
   void syncStateFromInfo(Display& d) {
     uiHeader(d, "Syncing state"); footer(d, "Reading C5 config...");
     flushInput();
-    Serial1.print("INFO\n");
+    ser().print("INFO\n");
     char line[80]; uint16_t pos = 0; uint32_t t0 = millis(), last = millis();
     while (millis() - t0 < 1500) {
       evilWdtFeed();
-      while (Serial1.available()) {
-        char c = Serial1.read(); last = millis();
+      while (ser().available()) {
+        char c = ser().read(); last = millis();
         if (c == '\r') continue;
         if (c == '\n') { line[pos] = 0; if (pos > 0) applyInfoLine(line); pos = 0; }
         else if (isprint((uint8_t)c)) { if (pos + 1 < sizeof(line)) line[pos++] = c; else pos = 0; }
@@ -318,14 +330,14 @@ class C5SerialModule : public Module {
     seenHeader_ = false; lastUsefulRx_ = 0;
     flushInput();
     uiHeader(d, cmd); footer(d, d.width() < 240 ? "Running... BK" : "Running... BACKSPACE cancel");
-    Serial1.print(cmd); Serial1.print("\n");
+    ser().print(cmd); ser().print("\n");
     rxpos_ = 0;
     Input* in = board().input;
     uint32_t t0 = millis(), lastUi = 0;
     while (millis() - t0 < 12000) {   // C5_GLOBAL_TIMEOUT_MS
       evilWdtFeed(); in->update();
-      while (Serial1.available()) {
-        char c = Serial1.read();
+      while (ser().available()) {
+        char c = ser().read();
         if (c == '\r') continue;
         if (c == '\n') { rxline_[rxpos_] = 0; if (rxpos_ > 0) parseApLine(rxline_); rxpos_ = 0; lastRxBlink_ = millis(); }
         else if (isprint((uint8_t)c) || c == '\t') { if (rxpos_ + 1 < sizeof(rxline_)) rxline_[rxpos_++] = c; else rxpos_ = 0; }
@@ -362,7 +374,7 @@ class C5SerialModule : public Module {
     Input* in = board().input;
     while (true) {
       evilWdtFeed(); in->update();
-      while (Serial1.available()) { Serial1.read(); lastRxBlink_ = millis(); }
+      while (ser().available()) { ser().read(); lastRxBlink_ = millis(); }
       if (need) {
         d.clear(color::Black);
         d.setText(theme().menuTextFocus, theme().menuBg, lay::title(d)); d.text(0, 0, "AP LIST");
@@ -411,7 +423,7 @@ class C5SerialModule : public Module {
         int y = uiHeader(d, "TARGET INDEX");
         d.setText(theme().menuTextFocus, theme().menuBg, lay::body(d)); d.text(0, y, cmd);
         footer(d, "Sending...");
-        Serial1.print(cmd); Serial1.print("\n");
+        ser().print(cmd); ser().print("\n");
         delay(400); need = true;
       }
       delay(5);
@@ -434,8 +446,8 @@ class C5SerialModule : public Module {
     Input* in = board().input;
     while (true) {
       evilWdtFeed(); in->update();
-      while (Serial1.available()) {
-        char c = Serial1.read();
+      while (ser().available()) {
+        char c = ser().read();
         if (c == '\r') continue;
         if (c == '\n') {
           rxline_[rxpos_] = 0;
@@ -492,7 +504,7 @@ class C5SerialModule : public Module {
     String v = promptInput(d, title); v.trim();
     if (!v.length()) return;
     char cmd[180]; snprintf(cmd, sizeof(cmd), "%s %s", prefix, v.c_str());
-    Serial1.print(cmd); Serial1.print("\n");
+    ser().print(cmd); ser().print("\n");
   }
 
   // ===================== Feedback popup =====================
@@ -503,7 +515,7 @@ class C5SerialModule : public Module {
     Input* in = board().input;
     while (true) {
       evilWdtFeed(); in->update();
-      while (Serial1.available()) { Serial1.read(); lastRxBlink_ = millis(); }   // keep draining (V1 polls uart)
+      while (ser().available()) { ser().read(); lastRxBlink_ = millis(); }   // keep draining (V1 polls uart)
       Nav n = in->next(); char k = in->nextChar();
       if (n == Nav::BACK || k == '\b') return;
       delay(10);
@@ -517,13 +529,16 @@ class C5SerialModule : public Module {
         feedback(d, "C5 PINS", "Invalid c5_rx/c5_tx");
         return;
       }
-      Serial1.setRxBufferSize(4096);
-      Serial1.begin(115200, SERIAL_8N1, rxPin_, (txPin_ >= 0 ? txPin_ : -1));
+      if (c5uart::currentBoardDesc().isCardputerAdv && rxPin_ == 6 && txPin_ == 5) {
+        pinMode(4, INPUT);
+      }
+      ser().setRxBufferSize(4096);
+      ser().begin(115200, SERIAL_8N1, rxPin_, (txPin_ >= 0 ? txPin_ : -1));
       started_ = true;
     }
     switch (index) {
-      case 0: Serial1.print("START\n"); rawMonitor(d); break;
-      case 1: Serial1.print("STOP\n"); feedback(d, "STOP", "Attack stopped"); break;
+      case 0: ser().print("START\n"); rawMonitor(d); break;
+      case 1: ser().print("STOP\n"); feedback(d, "STOP", "Attack stopped"); break;
       case 2: runScriptListCommand(d, "SCAN ALL"); if (apCount_) viewApList(d); break;
       case 3: runScriptListCommand(d, "SCAN"); if (apCount_) viewApList(d); break;
       case 4: runScriptListCommand(d, "LIST"); if (apCount_) viewApList(d); break;
@@ -532,27 +547,27 @@ class C5SerialModule : public Module {
         if (b >= 0) {
           const char* m = (b == 0) ? "ALL" : (b == 1) ? "2G" : "5G";
           char cmd[16]; snprintf(cmd, sizeof(cmd), "BAND %s", m);
-          Serial1.print(cmd); Serial1.print("\n");
+          ser().print(cmd); ser().print("\n");
           strncpy(band_, m, sizeof(band_) - 1); band_[sizeof(band_) - 1] = 0;
           feedback(d, "BAND", m);
         }
       } break;
       case 6:
         deauth_on_ = !deauth_on_;
-        Serial1.print(deauth_on_ ? "DEAUTH ON\n" : "DEAUTH OFF\n");
+        ser().print(deauth_on_ ? "DEAUTH ON\n" : "DEAUTH OFF\n");
         if (deauth_on_) ward_on_ = false;
         feedback(d, "DEAUTH", deauth_on_ ? "Enabled" : "Disabled");
         break;
       case 7:
         ward_on_ = !ward_on_;
-        Serial1.print(ward_on_ ? "WARD ON\n" : "WARD OFF\n");
+        ser().print(ward_on_ ? "WARD ON\n" : "WARD OFF\n");
         if (ward_on_) { deauth_on_ = false; sniff_on_ = false; }
         feedback(d, "WARD", ward_on_ ? "Enabled" : "Disabled");
         break;
       case 8:  promptAndSend(d, "WARD HISTORY ms", "WARD HISTORY"); break;
       case 9:
         sniff_on_ = !sniff_on_;
-        Serial1.print(sniff_on_ ? "SNIFF ON\n" : "SNIFF OFF\n");
+        ser().print(sniff_on_ ? "SNIFF ON\n" : "SNIFF OFF\n");
         if (sniff_on_) ward_on_ = false;
         feedback(d, "SNIFF", sniff_on_ ? "Enabled" : "Disabled");
         break;
@@ -560,26 +575,27 @@ class C5SerialModule : public Module {
       case 11: promptAndSend(d, "TARGET SSID", "TARGET SSID"); break;
       case 12: promptAndSend(d, "TARGET BSSID", "TARGET BSSID"); break;
       case 13: promptAndSend(d, "TARGET INDEX", "TARGET INDEX"); break;
-      case 14: Serial1.print("TARGET CLEAR\n"); feedback(d, "TARGET", "Cleared"); break;
+      case 14: ser().print("TARGET CLEAR\n"); feedback(d, "TARGET", "Cleared"); break;
       case 15: promptAndSend(d, "CHAN SET", "CHAN SET"); break;
       case 16: promptAndSend(d, "CHAN ADD", "CHAN ADD"); break;
-      case 17: Serial1.print("CHAN RESET\n"); feedback(d, "CHANNELS", "Reset"); break;
-      case 18: Serial1.print("CHAN CLEAR\n"); feedback(d, "CHANNELS", "Cleared"); break;
-      case 19: Serial1.print("CHAN LIST\n"); rawMonitor(d); break;
+      case 17: ser().print("CHAN RESET\n"); feedback(d, "CHANNELS", "Reset"); break;
+      case 18: ser().print("CHAN CLEAR\n"); feedback(d, "CHANNELS", "Cleared"); break;
+      case 19: ser().print("CHAN LIST\n"); rawMonitor(d); break;
       case 20: promptAndSend(d, "INTERVAL ms", "INTERVAL"); break;
       case 21: promptAndSend(d, "HISTORY ms", "HISTORY"); break;
-      case 22: Serial1.print("INFO\n"); rawMonitor(d); break;
-      case 23: Serial1.print("CONFIG\n"); rawMonitor(d); break;
-      case 24: Serial1.print("HELP\n"); rawMonitor(d); break;
+      case 22: ser().print("INFO\n"); rawMonitor(d); break;
+      case 23: ser().print("CONFIG\n"); rawMonitor(d); break;
+      case 24: ser().print("HELP\n"); rawMonitor(d); break;
       case 25: promptAndSend(d, "Custom CMD", ""); break;
       case 26: rawMonitor(d); break;
       case 27:
         led_on_ = !led_on_;
-        Serial1.print(led_on_ ? "LED ON\n" : "LED OFF\n");
+        ser().print(led_on_ ? "LED ON\n" : "LED OFF\n");
         feedback(d, "LED", led_on_ ? "On" : "Off");
         break;
       case 28:
-        Serial1.print("FACTORY\n");
+        ser().print("FACTORY\n");
+        session_.notifyCompanionResetToDefaultBaud();
         feedback(d, "FACTORY", "Slave reset to defaults");
         syncStateFromInfo(d);
         break;
@@ -621,6 +637,7 @@ class C5SerialModule : public Module {
   }
 
   // ===================== State =====================
+  c5comp::CompanionSession session_;
   int    rxPin_ = 1, txPin_ = 2;
   int    index_ = 0;
   bool   started_ = false, dirty_ = true, done_ = false;

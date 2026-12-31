@@ -27,7 +27,7 @@
 #include "../../core/layout.h"
 #include "../../core/wifi_bands.h"   // dual-band hop plan (5GHz on EVIL_DUALBAND / C5 Mini)
 #include "gps_core.h"
-#include "../../core/c5_uart.h"
+#include "../../core/c5_companion.h"
 
 namespace evil {
 namespace wd {
@@ -215,14 +215,14 @@ class WardrivingModule : public Module {
     // Dual-radio (opt-in cfg "c5_uart_ward", default off): read a wired C5's 5GHz AP stream on UART2
     // (GPS owns UART1) and merge it into THIS session's CSV/stats. Flag off -> c5ser_ never opens and
     // nothing below the sniffer path changes. Pins from c5_rx/c5_tx cfg or board pins.
+    c5_.exit();
     c5on_ = false;
-    c5pins_ = {-1, -1};
     if (storage().cfgInt("c5_uart_ward", 0)) {
-      if (c5uart::openDualRadio(c5ser_, &c5pins_, /*useCache=*/false)) {
-        c5pos_ = 0; c5on_ = true;
-        // Kick the wired C5 into dual-band wardriving so it streams WARD AP lines regardless of its
-        // prior state. All idempotent on both companion and stock slave_unified_C5 firmware.
-        c5uart::startWardStream(c5ser_);
+      if (c5_.enterDualRadio(/*usePinCache=*/false, /*sendStopOnExit=*/false)) {
+        c5on_ = true;
+        // Division of labor: S3 hops 2.4 GHz ch 1..13 locally while C5 sweeps 5 GHz over UART2.
+        c5_.startWardStream(/*offload5gOnly=*/true);
+        syncC5TimeIfValid();
       }
     }
     // NO double-buffer here: a 32K canvas grabbed before WiFi takes the contiguous block
@@ -313,7 +313,7 @@ class WardrivingModule : public Module {
       }
       dirty_ = true;
     }
-    if (c5on_) drainC5(fix, lat, lon, alt, acc, now);   // dual-radio: merge the wired C5's 5GHz APs (opt-in)
+    if (c5on_) { syncC5TimeIfValid(); drainC5(fix, lat, lon, alt, acc, now); }   // dual-radio: merge wired C5 5GHz APs
     if (out_ && now - flushT_ > 3000) { out_.flush(); flushT_ = now; }
     if (now - lastRate_ >= 1000) { perMin_ = (uniq_ - ratePrev_) * 60; ratePrev_ = uniq_; lastRate_ = now;   // V1 +N/min
       wd::g_wdUniq = uniq_; wd::g_wdTotal = total_; wd::g_wdApDrop = apDrop_; wd::g_wdN = wdN_; wd::g_wdDn = dn_; }   // V1 wdstat mirror
@@ -400,7 +400,7 @@ class WardrivingModule : public Module {
     wd::g_wdRunning = false;   // V1 wdstat: mark stopped (final uniq/total stay readable)
     esp_wifi_set_promiscuous(false); esp_wifi_set_promiscuous_rx_cb(nullptr);
     if (out_) { out_.flush(); out_.close(); }
-    if (c5on_) { c5uart::closeQuiet(c5ser_, c5pins_, c5uart::currentBoardDesc().isCardputerAdv, /*sendStop=*/false); c5on_ = false; }   // dual-radio: release UART2
+    if (c5on_) { c5_.exit(); c5on_ = false; }   // dual-radio: RAII quiet teardown & release UART2
     gps_.end();
     freeAll();
     gpsx::geoFree(geo_);
@@ -535,27 +535,23 @@ class WardrivingModule : public Module {
     }
     dirty_ = true;
   }
-  // Drain the wired C5's line stream; log only "WARD|...|bssid=..|ssid=.." AP lines (ticks skipped).
-  void drainC5(bool fix, double lat, double lon, double alt, float acc, uint32_t now) {
-    int budget = 0;
-    while (c5ser_.available() && budget < 400) {
-      char c = (char)c5ser_.read(); budget++;
-      if (c == '\r') continue;
-      if (c == '\n') {
-        c5line_[c5pos_] = 0;
-        if (c5pos_ > 5 && strncmp(c5line_, "WARD|", 5) == 0) {
-          char bssidS[20], ssidS[34], encS[16], chS[8], rssiS[8]; uint8_t mac[6];
-          if (c5Field(c5line_, "|bssid=", bssidS, sizeof bssidS) && c5ParseMac(bssidS, mac)) {
-            if (!c5Field(c5line_, "|ssid=", ssidS, sizeof ssidS)) ssidS[0] = 0;
-            if (!c5Field(c5line_, "|enc=",  encS,  sizeof encS))  encS[0] = 0;
-            if (!c5Field(c5line_, "|ap_ch=", chS, sizeof chS))    chS[0] = 0;
-            if (!c5Field(c5line_, "|rssi=", rssiS, sizeof rssiS)) rssiS[0] = 0;
-            ingestC5Ap(fix, lat, lon, alt, acc, now, mac, ssidS, atoi(chS), atoi(rssiS), c5EncToAuth(encS));
-          }
-        }
-        c5pos_ = 0;
-      } else if (c5pos_ + 1 < sizeof(c5line_)) c5line_[c5pos_++] = c; else c5pos_ = 0;
+  void syncC5TimeIfValid() {
+    if (!c5on_ || c5_.isTimeSynced()) return;
+    TinyGPSPlus& g = gps_.raw();
+    if (g.date.isValid() && g.time.isValid()) {
+      c5_.trySyncGpsUtc(g.date.year(), g.date.month(), g.date.day(),
+                        g.time.hour(), g.time.minute(), g.time.second(),
+                        g.time.centisecond());
     }
+  }
+
+  // Drain the wired C5's 5 GHz AP stream (230400 WARD| or legacy v1 115200 SCAN fallback).
+  void drainC5(bool fix, double lat, double lon, double alt, float acc, uint32_t now) {
+    c5_.drainWardAps(640U, [&](const c5proto::WardApRecord& ap) {
+      char safeSsid[34];
+      c5proto::sanitizeWigleCsvSsid(ap.ssid, safeSsid, sizeof(safeSsid));
+      ingestC5Ap(fix, lat, lon, alt, acc, now, ap.bssid, safeSsid, ap.apCh, ap.rssi, ap.wigleAuth);
+    });
   }
 
   void render(Display& d, bool fix, double lat, double lon) {
@@ -576,7 +572,8 @@ class WardrivingModule : public Module {
     auto drawTopBar = [&]() {
       bool narrow = W < 240;
       d.fillRect(0, 0, W, lay::px(d, 14), color::Navy);
-      d.setText(color::Green, color::Navy, lay::body(d)); d.text(lay::px(d, 4), lay::px(d, 4), narrow ? "WD" : "WARDRIVE");
+      const char* wdTitle = narrow ? "WD" : (c5on_ ? (c5_.isScoutCap() ? "SCOUT+5G" : "WD+5G") : "WARDRIVE");
+      d.setText(color::Green, color::Navy, lay::body(d)); d.text(lay::px(d, 4), lay::px(d, 4), wdTitle);
       // Page dots: the Cardputer's px(72)+ positions fall UNDER the channel pill on the 128px Mini
       // (user: dots invisible / "mal positionne"), so on narrow panels start them right after the
       // short "WD" title and pack them tighter, clear of the pill on the right.
@@ -778,11 +775,8 @@ class WardrivingModule : public Module {
   }
 
   gpsx::GpsCore gps_;
-  HardwareSerial c5ser_{2};         // dual-radio opt-in: wired C5 5GHz stream on UART2 (GPS owns UART1)
-  c5uart::PinPair c5pins_{-1, -1};
+  c5comp::CompanionSession c5_;     // dual-radio opt-in: RAII wired C5 5GHz session on UART2 (GPS owns UART1)
   bool     c5on_ = false;
-  char     c5line_[200];
-  uint16_t c5pos_ = 0;
   gpsx::GeoCtx  geo_{nullptr, 0};
   wd::WdAp*     aps_ = nullptr;
   uint64_t*     dkey_ = nullptr; uint16_t* dval_ = nullptr; uint8_t* bloom_ = nullptr;
