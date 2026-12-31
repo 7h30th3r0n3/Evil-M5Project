@@ -10,6 +10,8 @@
 #include <Arduino.h>
 #include <SPI.h>
 #include "../../core/evilpins.h"
+#include "../../core/rf_bus.h"
+#include "../../core/storage.h"
 
 namespace nrf24 {
 
@@ -36,21 +38,48 @@ static void    rCmd(uint8_t cmd, uint8_t* b, uint8_t n){ beginTx(); SPI.transfer
 static uint8_t strobe(uint8_t c){ beginTx(); uint8_t s=SPI.transfer(c); endTx(); return s; }
 
 inline void loadPins(){
-  N_SCK = 40; N_MISO = 39; N_MOSI = 14; N_CSN = 6; N_CE = 4;
+  const auto def = evil::rfbus::defaultNrf24Layout(evil::rfbus::currentHostRfBoard());
+  N_SCK = def.sck; N_MISO = def.miso; N_MOSI = def.mosi; N_CSN = def.csn; N_CE = def.ce;
   if (evilpins::raw().length() == 0) evilpins::reload();
   evilpins::loadNrf24(N_SCK, N_MISO, N_MOSI, N_CSN, N_CE);
 }
 
 inline void releasePins(bool csnReturnInput){
+  const auto hostBoard = evil::rfbus::currentHostRfBoard();
+  const auto def = evil::rfbus::defaultNrf24Layout(hostBoard);
+  const bool sdMounted = evil::storage().sdOk() ||
+                         (evil::storage().sdStatus() == evil::Storage::SdStatus::Unreadable);
+  const bool stickS3Bus = evil::rfbus::isActiveStickS3Bus(hostBoard, N_SCK, N_MISO, N_MOSI);
+
   if (N_CE >= 0) {
     digitalWrite(N_CE, LOW); pinMode(N_CE, OUTPUT); digitalWrite(N_CE, LOW);
   }
   if (N_CSN >= 0) {
     wReg(R_CONFIG, 0x00);
     csn(true);
-    if (csnReturnInput) pinMode(N_CSN, INPUT);
+    if (csnReturnInput || def.csnReturnInputExit) {
+      if (stickS3Bus && sdMounted) {
+        // HAT microSD is active on the shared bus: keep CSN strongly HIGH against 25 MHz crosstalk.
+        csn(true);
+      } else {
+        pinMode(N_CSN, INPUT);
+      }
+    }
   }
-  if (N_CE == 4) pinMode(N_CE, INPUT);  // release GPIO4 back to Hi-Z on Cardputer-ADV
+  if (stickS3Bus && csnReturnInput && !sdMounted) {
+    // Bare StickS3 (no SD, no nRF24): release SPI & header pins with zero driven residue.
+    SPI.end();
+    evil::rfbus::ArduinoSpiHal hal{&SPI, 8000000UL, N_MISO};
+    evil::rfbus::releaseStickS3SdProbePeers(hal);
+    return;
+  }
+  if (def.csnReturnInputExit && !sdMounted) {
+    // Release Grove/HAT SPI on StickC-Plus2 so GPS or CC1101 via slide switch starts cleanly.
+    SPI.end();
+  }
+  if (N_CE >= 0 && (N_CE == 4 || def.ceReturnInput)) {
+    pinMode(N_CE, INPUT);  // release G4 on Cardputer-ADV or shared switch G25 on StickC-Plus2
+  }
 }
 
 // Init the shared SPI bus + control pins. Returns true if an nRF24 answers
@@ -58,13 +87,22 @@ inline void releasePins(bool csnReturnInput){
 // purpose (a second SPIClass(HSPI) starves the SD controller -- see cap_subghz).
 inline bool begin(){
   loadPins();
-  if (N_CSN < 0 || N_CE < 0) return false;
-  // Isolate shared SPI peers on Cardputer-ADV: SD_CS=12 glitch-free HIGH,
-  // candidate CC1101 CS pins (G13 & G5) held HIGH via INPUT_PULLUP (0 contention).
-  if (N_SCK == 40 && N_MISO == 39 && N_MOSI == 14) {
+  if (N_SCK < 0 || N_MISO < 0 || N_MOSI < 0 || N_CSN < 0 || N_CE < 0) return false;
+  const auto hostBoard = evil::rfbus::currentHostRfBoard();
+  const bool sdMounted = evil::storage().sdOk() ||
+                         (evil::storage().sdStatus() == evil::Storage::SdStatus::Unreadable);
+  // Isolate shared SPI peers BEFORE touching SPI.begin():
+  //   - Cardputer-ADV (40/39/14): SD_CS=12 HIGH, candidate CC1101 CS (13/5) INPUT_PULLUP
+  //   - StickS3 RF Pack (5/4/6):  strong OUTPUT HIGH on SD_CS=7 & CC_CS=2 when SD mounted,
+  //                               gentle INPUT_PULLUP when SD absent (safe on bare header)
+  if (hostBoard == evil::rfbus::HostRfBoard::CARDPUTER_ADV &&
+      evil::rfbus::isCardputerSpiBus(N_SCK, N_MISO, N_MOSI)) {
     if (12 != N_CSN && 12 != N_CE) { digitalWrite(12, HIGH); pinMode(12, OUTPUT); digitalWrite(12, HIGH); }
     if (13 != N_CSN && 13 != N_CE) { pinMode(13, INPUT_PULLUP); }
     if (5  != N_CSN && 5  != N_CE) { pinMode(5,  INPUT_PULLUP); }
+  } else if (evil::rfbus::isActiveStickS3Bus(hostBoard, N_SCK, N_MISO, N_MOSI)) {
+    evil::rfbus::ArduinoSpiHal hal{&SPI, 8000000UL, N_MISO};
+    evil::rfbus::isolateStickS3PeersForNrf24(hal, N_CSN, N_CE, sdMounted);
   }
   digitalWrite(N_CSN, HIGH); pinMode(N_CSN, OUTPUT); digitalWrite(N_CSN, HIGH);
   digitalWrite(N_CE, LOW);   pinMode(N_CE, OUTPUT);  digitalWrite(N_CE, LOW);
@@ -75,7 +113,7 @@ inline bool begin(){
   wReg(R_SETUP_AW, 0x02); bool b = (rReg(R_SETUP_AW) == 0x02);
   wReg(R_SETUP_AW, 0x03);
   if (!(a && b)) {
-    releasePins(/*csnReturnInput=*/true);     // release G4 & G6 back to INPUT when absent
+    releasePins(/*csnReturnInput=*/true);
     return false;
   }
   return true;

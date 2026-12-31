@@ -75,8 +75,8 @@ case "$BOARD" in
     # made it fail to init ("quad_psram: wrong line mode"), so PSRAM went unused. PSRAM=opi fixes it.
     FQBN="m5stack:esp32:m5stack_sticks3:PartitionScheme=custom,PSRAM=opi"
     # PINGEQUA RF Pack S3 HAT (CC1101 + nRF24 + microSD on the shared SPI bus SCK5/MISO4/MOSI6):
-    # SD on CS=7 (CC1101 CS=2/GDO0=3, nRF24 CS=8/CE=1 come from /evilpins.conf). Without the HAT,
-    # SD.begin on CS=7 just fails and storage falls back to LittleFS -> harmless.
+    # SD on CS=7 is soft-probed via CMD0 (<15ms fallback to LittleFS when absent); CC1101
+    # (CS=2/GDO0=3) and nRF24 (CSN=8/CE=1) are built-in StickS3 defaults (overridable via evilpins.conf).
     BOARDDEF="-DBOARD_STICKS3 -DEVIL_HAS_LFS -DEVIL_GPS_BAUD=9600 -DEVIL_SD_CS=7 -DEVIL_SD_SCK=5 -DEVIL_SD_MISO=4 -DEVIL_SD_MOSI=6"
     ;;
   corefire)

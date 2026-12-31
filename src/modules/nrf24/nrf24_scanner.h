@@ -56,9 +56,27 @@ private:
     d.clear(color::Black);
     int y = lay::header(d, d.width() < 240 ? "nRF24" : "nRF24 Scanner", color::Red);
     d.setText(color::White, color::Black, lay::body(d));
+    char msg[128];
+    const auto hostBoard = rfbus::currentHostRfBoard();
+    if (hostBoard == rfbus::HostRfBoard::STICKS3) {
+      snprintf(msg, sizeof msg,
+               "No nRF24 found (CSN=%d CE=%d). Seat PINGEQUA RF Pack or set /evil/evilpins.conf.",
+               nrf24::N_CSN, nrf24::N_CE);
+    } else if (hostBoard == rfbus::HostRfBoard::STICKC_PLUS2) {
+      snprintf(msg, sizeof msg,
+               "No nRF24 found (CSN=%d CE=%d). Seat Stick RF 424 (switch=nRF) or set /evil/evilpins.conf.",
+               nrf24::N_CSN, nrf24::N_CE);
+    } else if (hostBoard == rfbus::HostRfBoard::CARDPUTER_ADV) {
+      snprintf(msg, sizeof msg,
+               "No nRF24 found (CSN=%d CE=%d). Seat the Hydra RF cap or set /evil/evilpins.conf.",
+               nrf24::N_CSN, nrf24::N_CE);
+    } else {
+      snprintf(msg, sizeof msg,
+               "No nRF24 found (CSN=%d CE=%d). Set /evil/evilpins.conf NRF24_Pins.",
+               nrf24::N_CSN, nrf24::N_CE);
+    }
     lay::wrapped(d, lay::px(d, 5), y + lay::px(d, 6), d.width() - lay::px(d, 10),
-                 "No nRF24 found. Seat the Hydra RF cap and set /evil/evilpins.conf NRF24_Pins (cs=6 io0=4).",
-                 d.fontHeight() + lay::px(d, 2));
+                 msg, d.fontHeight() + lay::px(d, 2));
     lay::footer(d, "BACK exit");
   }
 

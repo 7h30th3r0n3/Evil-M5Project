@@ -86,11 +86,13 @@ static bool cc_has_explicit_pins() {
   return evilpins::findObj(s, ds, "CC1101_Pins", os, oe) && (os < de);
 }
 
-// Apply /evil/evilpins.conf "CC1101_Pins" overrides when present; otherwise cc_open()
-// runs contention-free auto-detection (CS=13 -> CS=5) on the shared Cardputer-ADV SPI bus.
+// Apply board-level CC1101 defaults (Cardputer-ADV / StickS3 RF Pack / StickC-Plus2 Stick RF 424),
+// then override with /evil/evilpins.conf "CC1101_Pins" when present. On Cardputer-ADV without
+// explicit overrides, cc_open() runs contention-free auto-detection (CS=13 -> CS=5).
 static void cc_load_pins() {
-  CC_SCLK = 40; CC_MISO = 39; CC_MOSI = 14;
-  CC_CS = 5; CC_GDO0 = 15; CC_RFSW0 = 13;
+  const rfbus::SubGhzBoardDefault def = rfbus::defaultSubGhzLayout(rfbus::currentHostRfBoard());
+  CC_SCLK = def.sck; CC_MISO = def.miso; CC_MOSI = def.mosi;
+  CC_CS = def.cs; CC_GDO0 = def.gdo0; CC_RFSW0 = def.rfsw;
   cc_explicit_pins = cc_has_explicit_pins();
   if (cc_explicit_pins) {
     CC_SCLK  = evilpins::pin("CC1101_Pins", "sck",  CC_SCLK);
@@ -101,6 +103,20 @@ static void cc_load_pins() {
     CC_RFSW0 = evilpins::pin("CC1101_Pins", "rfsw", CC_RFSW0);
     Serial.printf("[CAPSUBGHZ] explicit pins SCLK=%d MISO=%d MOSI=%d CS=%d GDO0=%d RFSW=%d\n",
                   CC_SCLK, CC_MISO, CC_MOSI, CC_CS, CC_GDO0, CC_RFSW0);
+  }
+}
+
+static bool cc_sd_present() {
+  return storage().sdOk() || (storage().sdStatus() == Storage::SdStatus::Unreadable);
+}
+
+static void cc_isolate_bus_peers(rfbus::ArduinoSpiHal& hal) {
+  const rfbus::HostRfBoard hostBoard = rfbus::currentHostRfBoard();
+  if (hostBoard == rfbus::HostRfBoard::CARDPUTER_ADV &&
+      rfbus::isCardputerSpiBus(CC_SCLK, CC_MISO, CC_MOSI)) {
+    rfbus::isolateCardputerPeers(hal, CC_CS, CC_GDO0);
+  } else if (rfbus::isActiveStickS3Bus(hostBoard, CC_SCLK, CC_MISO, CC_MOSI)) {
+    rfbus::isolateStickS3PeersForCc1101(hal, CC_CS, CC_GDO0, cc_sd_present());
   }
 }
 
@@ -193,22 +209,11 @@ static void cc_apply_preset(int idx){ cc_strobe(CC_SIDLE); const CCPreset& p=cc_
 static void cc_set_frequency(float f){ cc_freq_mhz=f; cc_strobe(CC_SIDLE); uint32_t hz=(uint32_t)(f*1e6f); uint32_t w=(uint32_t)((uint64_t)hz*65536ULL/CC_FOSC); cc_write_reg(CC_FREQ2,(w>>16)&0xFF); cc_write_reg(CC_FREQ1,(w>>8)&0xFF); cc_write_reg(CC_FREQ0,w&0xFF); cc_strobe(0x33); delay(2); cc_set_rf_switch(f); cc_set_pa(f); }
 static bool cc_open(){
   if (cc_opened) return true;
+  const rfbus::HostRfBoard hostBoard = rfbus::currentHostRfBoard();
+  const rfbus::SubGhzBoardDefault def = rfbus::defaultSubGhzLayout(hostBoard);
   rfbus::ArduinoSpiHal hal{cc_spi, 500000UL, CC_MISO};
   uint8_t v = 0;
-  if (cc_explicit_pins) {
-    if (CC_SCLK == 40 && CC_MISO == 39 && CC_MOSI == 14) {
-      rfbus::isolateCardputerPeers(hal, CC_CS, CC_GDO0);
-    }
-    if (!rfbus::probeCc1101Candidate(hal, CC_CS, CC_GDO0, &v)) {
-      if (CC_SCLK == 40 && CC_MISO == 39 && CC_MOSI == 14 && CC_CS != 6 && CC_GDO0 != 6) {
-        hal.pinModeInput(6);
-      }
-      Serial.printf("[CAPSUBGHZ] CC1101 absent on explicit CS=%d\n", CC_CS);
-      return false;
-    }
-    Serial.printf("[CAPSUBGHZ] CC1101 explicit CS=%d GDO0=%d RFSW=%d ver=0x%02X OK\n",
-                  CC_CS, CC_GDO0, CC_RFSW0, v);
-  } else {
+  if (!cc_explicit_pins && def.autoProbeCardputer) {
     rfbus::SubGhzPins det;
     if (!rfbus::probeCardputerSubGhz(hal, det)) {
       Serial.println("[CAPSUBGHZ] CC1101 auto-detect absent (tried CS=13, CS=5)");
@@ -219,6 +224,26 @@ static bool cc_open(){
     v = det.ver;
     Serial.printf("[CAPSUBGHZ] auto-detected CC1101 (CS=%d GDO0=%d RFSW=%d ver=0x%02X OK)\n",
                   CC_CS, CC_GDO0, CC_RFSW0, v);
+  } else {
+    if (CC_CS < 0 || CC_GDO0 < 0 || CC_SCLK < 0 || CC_MISO < 0 || CC_MOSI < 0) {
+      Serial.println("[CAPSUBGHZ] no valid CC1101 pins for this board (set /evil/evilpins.conf)");
+      return false;
+    }
+    cc_isolate_bus_peers(hal);
+    if (!rfbus::probeCc1101Candidate(hal, CC_CS, CC_GDO0, &v)) {
+      if (hostBoard == rfbus::HostRfBoard::CARDPUTER_ADV &&
+          rfbus::isCardputerSpiBus(CC_SCLK, CC_MISO, CC_MOSI) && CC_CS != 6 && CC_GDO0 != 6) {
+        hal.pinModeInput(6);
+      } else if (def.releasePinsOnClose) {
+        if (CC_GDO0 >= 0) hal.pinModeInput(CC_GDO0);
+        if (CC_CS >= 0)   hal.pinModeInput(CC_CS);
+      }
+      Serial.printf("[CAPSUBGHZ] CC1101 absent on %s CS=%d\n",
+                    cc_explicit_pins ? "explicit" : "board-default", CC_CS);
+      return false;
+    }
+    Serial.printf("[CAPSUBGHZ] CC1101 %s CS=%d GDO0=%d RFSW=%d ver=0x%02X OK\n",
+                  cc_explicit_pins ? "explicit" : "board-default", CC_CS, CC_GDO0, CC_RFSW0, v);
   }
   if (CC_RFSW0 >= 0) pinMode(CC_RFSW0, OUTPUT);
   cc_apply_preset(cc_preset_idx);
@@ -239,6 +264,12 @@ static void cc_close(){
     pinMode(CC_RFSW0, OUTPUT);
     digitalWrite(CC_RFSW0, LOW);
     pinMode(CC_RFSW0, INPUT);
+  }
+  if (rfbus::defaultSubGhzLayout(rfbus::currentHostRfBoard()).releasePinsOnClose) {
+    // Release shared slide-switch pins (Stick RF 424 G26/G25); SPI.end() runs on module exit only
+    // so returning from sub-modes to the Sub-GHz menu keeps the SPI bus alive for re-entry.
+    if (CC_GDO0 >= 0) pinMode(CC_GDO0, INPUT);
+    if (CC_CS >= 0)   pinMode(CC_CS, INPUT);
   }
   cc_opened = false;
 }
@@ -854,21 +885,46 @@ class CapSubGhzModule : public Module {
     // create a second peripheral (the removed `new SPIClass(HSPI)` was the SD-hang bug); it only
     // asserts the pin routing so cc_open()'s first transfer reaches the CC1101. CC_CS is driven
     // manually by cc_spi_begin/end.
-    cc_load_pins();   // apply /evil/evilpins.conf CC1101 overrides (if any) before the bus is bound
-    Serial.println("[CAPSUBGHZ] enter: bind global SPI bus to HAT pins (shared with SD)");
-    // Pass -1 for SS so SPI.begin does not drive G5 before contention-free auto-probe.
-    SPI.begin(CC_SCLK, CC_MISO, CC_MOSI, -1);
+    cc_load_pins();   // apply board defaults + /evil/evilpins.conf CC1101 overrides (if any)
+    const rfbus::HostRfBoard hostBoard = rfbus::currentHostRfBoard();
+    const rfbus::SubGhzBoardDefault boardDef = rfbus::defaultSubGhzLayout(hostBoard);
+    if (CC_SCLK >= 0 && CC_MISO >= 0 && CC_MOSI >= 0 && CC_CS >= 0 && CC_GDO0 >= 0) {
+      // Isolate shared SPI peers (SD_CS / nRF24) BEFORE re-binding the global SPI bus.
+      rfbus::ArduinoSpiHal preHal{cc_spi, 500000UL, CC_MISO};
+      cc_isolate_bus_peers(preHal);
+      Serial.println("[CAPSUBGHZ] enter: bind global SPI bus to HAT pins (shared with SD)");
+      // Pass -1 for SS so SPI.begin does not drive G5 before contention-free auto-probe.
+      SPI.begin(CC_SCLK, CC_MISO, CC_MOSI, -1);
+    }
     Serial.println("[CAPSUBGHZ] enter: cc_open");
     d.clear(color::Black);
     d.setText(color::Orange, color::Black, 1.0f);
     d.text(10, 50, "Opening CC1101...");
     d.flush();
     if (!cc_open()) {
+      if (rfbus::isActiveStickS3Bus(hostBoard, CC_SCLK, CC_MISO, CC_MOSI) && !cc_sd_present()) {
+        // Bare StickS3 (no SD card, no CC1101): release SPI & header pins with zero driven residue.
+        SPI.end();
+        rfbus::ArduinoSpiHal relHal{cc_spi, 500000UL, CC_MISO};
+        rfbus::releaseStickS3SdProbePeers(relHal);
+      } else if (boardDef.releasePinsOnClose && !cc_sd_present()) {
+        SPI.end();
+      }
       d.setText(color::Red, color::Black, 1.0f);
-      d.text(10, 70, "CC1101 not found! Check Cap HAT");
+      if (hostBoard == rfbus::HostRfBoard::STICKS3) {
+        d.text(10, 70, "CC1101 not found! Check RF Pack");
+      } else if (hostBoard == rfbus::HostRfBoard::STICKC_PLUS2) {
+        d.text(10, 68, "CC1101 not found! Check Stick RF");
+        d.text(10, 82, "Set switch=CC1101 or evilpins");
+      } else {
+        d.text(10, 70, "CC1101 not found! Check Cap HAT");
+      }
       d.flush(); delay(1500); freeAll(); return false;
     }
     cc_band_pref = storage().cfgInt("subghz_band", CC_BAND_UNSET);
+    if (cc_band_pref == CC_BAND_UNSET && boardDef.defaultBandPref != 0) {
+      cc_band_pref = boardDef.defaultBandPref;
+    }
     if (cc_band_pref != CC_BAND_UNSET) {
       cc_freq_idx = cc_band_to_freq_idx(cc_band_pref);
       cc_set_frequency(cc_frequencies[cc_freq_idx] / 1000.0f);
@@ -889,6 +945,10 @@ class CapSubGhzModule : public Module {
     if (ppCracking_) { pp::pp_bf_cancel(); pp::pp_bf_clear(); ppCracking_ = false; }
     if (rx_) { cc_isr_stop(); rx_ = false; }
     cc_close();
+    if (rfbus::defaultSubGhzLayout(rfbus::currentHostRfBoard()).releasePinsOnClose && !cc_sd_present()) {
+      // Release Grove/HAT SPI on StickC-Plus2 upon full module exit so GPS or nRF24 starts cleanly.
+      SPI.end();
+    }
     freeAll();
     pp::pp_decoders_free();   // reclaim the 25 ProtoPirate decoder structs (SAST persistent-leak fix)
   }

@@ -6,8 +6,10 @@
 #endif
 #include <SPI.h>
 #include <Preferences.h>
+#include <driver/gpio.h>
 #include <vector>
 #include "board.h"
+#include "rf_bus.h"
 
 namespace evil {
 
@@ -28,21 +30,32 @@ fs::FS& evilFS() { return SD; }   // SD-only boards: byte-identical to the pre-L
 // SPI SD init: 80 idle clocks with CS high to wake the card, then CMD0 (GO_IDLE_STATE).
 // A present card answers R1 with bit7 clear (0x01 = idle); an empty slot leaves MISO high
 // (0xFF, no response). Runs at 400 kHz on the board's SD pins; leaves CS deasserted.
+static inline void setMisoPullup(int misoPin, bool enable) {
+  // Toggle internal weak pull-up via ESP-IDF without disturbing GPIO matrix / SPI routing.
+  // Guard with GPIO_IS_VALID_OUTPUT_GPIO because classic ESP32 input-only pins (34-39, e.g. Core2 G38)
+  // lack hardware internal pull-ups.
+  if (misoPin >= 0 && GPIO_IS_VALID_OUTPUT_GPIO(misoPin)) {
+    if (enable) gpio_pullup_en(static_cast<gpio_num_t>(misoPin));
+    else        gpio_pullup_dis(static_cast<gpio_num_t>(misoPin));
+  }
+}
+
 static bool sdCardResponds(const Pins& p, SPIClass& spi) {
   if (p.sd_cs < 0) return false;
+  digitalWrite(p.sd_cs, HIGH);
   pinMode(p.sd_cs, OUTPUT);
   digitalWrite(p.sd_cs, HIGH);
   spi.beginTransaction(SPISettings(400000, MSBFIRST, SPI_MODE0));
-  for (int i = 0; i < 10; i++) spi.transfer(0xFF);
+  for (int i = 0; i < 10; i++) spi.transfer(0xFF);   // >=74 clocks, CS high
   digitalWrite(p.sd_cs, LOW);
-  const uint8_t cmd0[] = {0x40, 0, 0, 0, 0, 0x95};
+  const uint8_t cmd0[] = {0x40, 0, 0, 0, 0, 0x95};   // CMD0 + valid CRC7
   for (uint8_t b : cmd0) spi.transfer(b);
   uint8_t r1 = 0xFF;
-  for (int i = 0; i < 8; i++) { r1 = spi.transfer(0xFF); if (!(r1 & 0x80)) break; }
+  for (int i = 0; i < 16; i++) { r1 = spi.transfer(0xFF); if (!(r1 & 0x80)) break; }
   digitalWrite(p.sd_cs, HIGH);
-  spi.transfer(0xFF);
+  spi.transfer(0xFF);                                 // trailing clocks to release the bus
   spi.endTransaction();
-  return r1 != 0xFF && !(r1 & 0x80);
+  return rfbus::isSdCmd0IdleResponse(r1);
 }
 
 // The SPI bus the SD card sits on. P4X: SPI2 (FSPI) corrupts data on LP GPIOs 7/8/10, so use SPI3 (HSPI).
@@ -71,38 +84,100 @@ bool Storage::begin() {
   // stay empty. Tracked as a separate Tab5 hardware issue.
   Serial.printf("[SD] pins cs=%d sck=%d miso=%d mosi=%d\n", p.sd_cs, p.sd_sck, p.sd_miso, p.sd_mosi);
   SPIClass& sdSpi = sdBus();
-  if (p.sd_sck >= 0) sdSpi.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
-  // A single SD.begin at 40MHz mounts intermittently (sd=0 some boots -> config,
-  // startup image and sound silently skipped). V1 retries 40MHz until it sticks, so it
-  // always runs at full speed. V2 previously fell back to 25/16/4MHz on the FIRST 40MHz
-  // miss and then stayed slow for the whole session (user: "les acces SD sont plus lents
-  // qu'en V1"). Retry 40MHz a few times BEFORE dropping, so a card that is merely marginal
-  // at 40MHz still mounts at full speed; only a card that truly cannot do 40MHz falls back.
   sd_ = false;
   uint32_t sdHz = 0;
-  if (p.sd_cs >= 0) {
-    const uint32_t seq[] = {40000000UL, 40000000UL, 40000000UL, 25000000UL, 16000000UL, 4000000UL};
-    const int nseq = sizeof(seq) / sizeof(seq[0]);
-    for (int attempt = 0; attempt < nseq && !sd_; ++attempt) {
-      Serial.printf("[SD] try %d @ %luMHz\n", attempt, (unsigned long)(seq[attempt]/1000000UL));
-      sd_ = SD.begin((uint8_t)p.sd_cs, sdSpi, seq[attempt]);
-      Serial.printf("[SD] try %d result=%d\n", attempt, sd_);
-      if (sd_) { sdHz = seq[attempt]; break; }
-      SD.end();
-      sdSpi.end();
-      delay(120);
-      if (p.sd_sck >= 0) sdSpi.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
+  const bool optionalHatSd = (p.sd_cs >= 0) && !(board().caps & CAP_SD);
+  if (optionalHatSd) {
+    // Non-CAP_SD board with an optional external HAT microSD (e.g. StickS3 + RF Pack on CS=7):
+    // isolate shared SPI radio peers first, run a <15ms 400 kHz CMD0 soft-probe (strict r1==0x01),
+    // and only invoke the SD.begin ladder when a physical card actually answers. A bare board
+    // falls through to LittleFS immediately with zero boot delay and clean released header pins.
+    rfbus::ArduinoSpiHal hal{&sdSpi, 400000UL, p.sd_miso};
+    const bool stickS3Bus = rfbus::isActiveStickS3Bus(
+        rfbus::currentHostRfBoard(), p.sd_sck, p.sd_miso, p.sd_mosi);
+    if (stickS3Bus) rfbus::prepareStickS3SdProbePeers(hal, p.sd_cs);
+    if (p.sd_sck >= 0) {
+      sdSpi.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
+      setMisoPullup(p.sd_miso, true);
     }
-    Serial.printf("[SD] %s at %lu MHz\n", sd_ ? "mounted" : "FAILED", (unsigned long)(sdHz / 1000000UL));
-    if (sd_) {
-      sdStatus_ = SdStatus::Mounted;
+    bool cardPresent = sdCardResponds(p, sdSpi);
+    if (!cardPresent) {
+      delay(10);
+      cardPresent = sdCardResponds(p, sdSpi);
+    }
+    if (!cardPresent) {
+      sdSpi.end();
+      setMisoPullup(p.sd_miso, false);
+      if (stickS3Bus) rfbus::releaseStickS3SdProbePeers(hal, p.sd_cs);
+      else            pinMode(p.sd_cs, INPUT);
+      sdStatus_ = SdStatus::Absent;
+      Serial.println("[SD] optional HAT slot empty -> LittleFS");
     } else {
-      SD.end(); sdSpi.end(); delay(20);
-      if (p.sd_sck >= 0) sdSpi.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
-      sdStatus_ = sdCardResponds(p, sdSpi) ? SdStatus::Unreadable : SdStatus::Absent;
-      Serial.printf("[SD] not mounted: %s\n",
-                    sdStatus_ == SdStatus::Unreadable ? "card present but UNREADABLE (format FAT32?)"
-                                                      : "no card detected");
+      if (stickS3Bus) rfbus::lockStickS3SdPeers(hal, p.sd_cs);
+      const uint32_t hatSeq[] = {25000000UL, 25000000UL, 16000000UL, 4000000UL};
+      const int nHatSeq = sizeof(hatSeq) / sizeof(hatSeq[0]);
+      for (int attempt = 0; attempt < nHatSeq && !sd_; ++attempt) {
+        sd_ = SD.begin((uint8_t)p.sd_cs, sdSpi, hatSeq[attempt]);
+        if (sd_) { sdHz = hatSeq[attempt]; break; }
+        SD.end();
+        sdSpi.end();
+        delay(80);
+        if (stickS3Bus) rfbus::lockStickS3SdPeers(hal, p.sd_cs);
+        if (p.sd_sck >= 0) {
+          sdSpi.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
+          setMisoPullup(p.sd_miso, true);
+        }
+      }
+      Serial.printf("[SD] HAT %s at %lu MHz\n", sd_ ? "mounted" : "FAILED",
+                    (unsigned long)(sdHz / 1000000UL));
+      if (sd_) {
+        sdStatus_ = SdStatus::Mounted;
+      } else {
+        SD.end(); sdSpi.end();
+        // Physical SD card answered CMD0 (now in SPI mode): keep SD_CS HIGH so later RF SPI
+        // traffic on the shared bus never selects the unreadable card.
+        digitalWrite(p.sd_cs, HIGH);
+        pinMode(p.sd_cs, OUTPUT);
+        digitalWrite(p.sd_cs, HIGH);
+        sdStatus_ = SdStatus::Unreadable;
+        Serial.println("[SD] HAT card answered CMD0 but mount failed (format FAT32?) -> LittleFS");
+      }
+    }
+  } else {
+    if (p.sd_sck >= 0) sdSpi.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
+    // A single SD.begin at 40MHz mounts intermittently (sd=0 some boots -> config,
+    // startup image and sound silently skipped). V1 retries 40MHz until it sticks, so it
+    // always runs at full speed. V2 previously fell back to 25/16/4MHz on the FIRST 40MHz
+    // miss and then stayed slow for the whole session (user: "les acces SD sont plus lents
+    // qu'en V1"). Retry 40MHz a few times BEFORE dropping, so a card that is merely marginal
+    // at 40MHz still mounts at full speed; only a card that truly cannot do 40MHz falls back.
+    if (p.sd_cs >= 0) {
+      const uint32_t seq[] = {40000000UL, 40000000UL, 40000000UL, 25000000UL, 16000000UL, 4000000UL};
+      const int nseq = sizeof(seq) / sizeof(seq[0]);
+      for (int attempt = 0; attempt < nseq && !sd_; ++attempt) {
+        Serial.printf("[SD] try %d @ %luMHz\n", attempt, (unsigned long)(seq[attempt]/1000000UL));
+        sd_ = SD.begin((uint8_t)p.sd_cs, sdSpi, seq[attempt]);
+        Serial.printf("[SD] try %d result=%d\n", attempt, sd_);
+        if (sd_) { sdHz = seq[attempt]; break; }
+        SD.end();
+        sdSpi.end();
+        delay(120);
+        if (p.sd_sck >= 0) sdSpi.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
+      }
+      Serial.printf("[SD] %s at %lu MHz\n", sd_ ? "mounted" : "FAILED", (unsigned long)(sdHz / 1000000UL));
+      if (sd_) {
+        sdStatus_ = SdStatus::Mounted;
+      } else {
+        SD.end(); sdSpi.end(); delay(20);
+        if (p.sd_sck >= 0) {
+          sdSpi.begin(p.sd_sck, p.sd_miso, p.sd_mosi, -1);
+          setMisoPullup(p.sd_miso, true);
+        }
+        sdStatus_ = sdCardResponds(p, sdSpi) ? SdStatus::Unreadable : SdStatus::Absent;
+        Serial.printf("[SD] not mounted: %s\n",
+                      sdStatus_ == SdStatus::Unreadable ? "card present but UNREADABLE (format FAT32?)"
+                                                        : "no card detected");
+      }
     }
   }
 #endif
