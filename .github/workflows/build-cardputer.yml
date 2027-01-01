@@ -1,0 +1,37 @@
+name: Build Cardputer (external display)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up arduino-cli
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Install M5Stack core and libraries
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://static-cdn.m5stack.com/resource/arduino/package_m5stack_index.json
+          arduino-cli core update-index
+          arduino-cli core install m5stack:esp32@3.3.10
+          arduino-cli lib install M5Cardputer M5Unified M5GFX
+
+      - name: Enable ILI9488 external display flag
+        run: |
+          sed -i 's/BOARDDEF="-DBOARD_CARDPUTER -DEVIL_HAS_LFS"/BOARDDEF="-DBOARD_CARDPUTER -DEVIL_HAS_LFS -DEVIL_EXT_DISPLAY"/' tools/build.sh
+          grep -n 'EVIL_EXT_DISPLAY' tools/build.sh
+
+      - name: Build
+        run: bash tools/build.sh cardputer --out out
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: evil-cardputer-ext-display
+          path: out/
+          if-no-files-found: warn
