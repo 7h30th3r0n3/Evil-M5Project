@@ -84,7 +84,8 @@ enum {
   NFC_TX_DRIVER = 0x28, NFC_PT_MOD = 0x29, NFC_IC_ID = 0x3F,
 };
 enum {  // SPI opcodes
-  NFC_OP_READ = 0x40, NFC_OP_FIFO_W = 0x80, NFC_PT_A_LOAD = 0xA0, NFC_OP_FIFO_R = 0x9F,
+  NFC_OP_READ = 0x40, NFC_OP_FIFO_W = 0x80, NFC_PT_A_LOAD = 0xA0,
+  NFC_PT_F_LOAD = 0xA8, NFC_PT_TSN_LOAD = 0xAC, NFC_OP_FIFO_R = 0x9F,
 };
 enum {  // direct commands
   NFC_CMD_SET_DEFAULT = 0xC1, NFC_CMD_STOP_ALL = 0xC2, NFC_CMD_TX_CRC = 0xC4,
@@ -105,6 +106,9 @@ inline void cmd(uint8_t c) { bus_w(c); }
 inline void rr_n(uint8_t reg, uint8_t* out, int n) { bus_r(NFC_OP_READ | (reg & 0x3F), out, n); }
 inline uint8_t rr(uint8_t reg) { uint8_t v; rr_n(reg, &v, 1); return v; }
 inline void wr(uint8_t reg, uint8_t val) { bus_w(reg & 0x3F, &val, 1); }
+// Register Space B access (0xFB prefix) — needed for AUX_MOD and CORR_CONF1/2.
+inline void wr_b(uint8_t reg, uint8_t val) { const uint8_t d[2] = {(uint8_t)(reg & 0x3F), val}; bus_w(0xFB, d, 2); }
+inline uint8_t rr_b(uint8_t reg) { const uint8_t h[2] = {0xFB, (uint8_t)(NFC_OP_READ | (reg & 0x3F))}; uint8_t v = 0; boardI2cRead(NFC_ADDR, h, 2, &v, 1); return v; }
 inline void fifo_w(const uint8_t* d, int len) { bus_w(NFC_OP_FIFO_W, d, len); }
 inline void fifo_raw(uint8_t* out, int n) { bus_r(NFC_OP_FIFO_R, out, n); }
 #else
@@ -115,6 +119,9 @@ inline void xfer(const uint8_t* tx, uint8_t* rx, int len) { sel(); for (int i = 
 inline void cmd(uint8_t c) { sel(); SPI.transfer(c); desel(); }
 inline uint8_t rr(uint8_t reg) { uint8_t tx[2] = {(uint8_t)(NFC_OP_READ | (reg & 0x3F)), 0}, rx[2]; xfer(tx, rx, 2); return rx[1]; }
 inline void wr(uint8_t reg, uint8_t val) { uint8_t tx[2] = {(uint8_t)(reg & 0x3F), val}, rx[2]; xfer(tx, rx, 2); }
+// Register Space B access (0xFB prefix) — needed for AUX_MOD and CORR_CONF1/2.
+inline void wr_b(uint8_t reg, uint8_t val) { sel(); SPI.transfer(0xFB); SPI.transfer(reg & 0x3F); SPI.transfer(val); desel(); }
+inline uint8_t rr_b(uint8_t reg) { sel(); SPI.transfer(0xFB); SPI.transfer(NFC_OP_READ | (reg & 0x3F)); uint8_t v = SPI.transfer(0x00); desel(); return v; }
 inline void fifo_w(const uint8_t* d, int len) { sel(); SPI.transfer(NFC_OP_FIFO_W); for (int i = 0; i < len; i++) SPI.transfer(d[i]); desel(); }
 inline void rr_n(uint8_t reg, uint8_t* out, int n) { sel(); SPI.transfer(NFC_OP_READ | (reg & 0x3F)); for (int i = 0; i < n; i++) out[i] = SPI.transfer(0x00); desel(); }   // n registers in one go
 inline void fifo_raw(uint8_t* out, int n) { sel(); SPI.transfer(NFC_OP_FIFO_R); for (int i = 0; i < n; i++) out[i] = SPI.transfer(0x00); desel(); }
@@ -451,29 +458,166 @@ static void mfKeysEnsure() {
 // (nfc_iso15693_felica.h / nfc_st25tb.h / nfc_amiibo.h; low-level nfc_wr/rr/cmd/
 //  transceive -> wr/rr/cmd/transceive here.) ISO15693 stream codec, DESFire
 //  ISO-DEP and Calypso are each a dedicated follow-up (see header notes).
-static const uint8_t NFCV_MODE_ISO14443B = 0x10, NFCV_MODE_FELICA = 0x18;
+static const uint8_t NFCV_MODE_ISO14443B = 0x10;
+// ST25R3916 MODE (0x03): om_felica (0x18) | tr_am_am (0x04) = 0x1C.
+// FeliCa requires AM modulation (~8-14% dip), NOT 100% OOK (which drops power to the card).
+static const uint8_t NFCV_MODE_FELICA = 0x1C;
 static const uint8_t NFCV_RATE_106 = 0x00, NFCV_RATE_212 = 0x11;
 
 inline void nfcv_set_mode(uint8_t mode_def, uint8_t bit_rate) {   // V1 nfcv_set_mode
   cmd(NFC_CMD_STOP_ALL);
+  if ((mode_def & 0x78) == 0x18) {
+    // ST RFAL Poll NFC-F (FeliCa 212 kbps) TX/RX analog configuration for ST25R3916.
+    wr(NFC_TX_DRIVER, 0x70);                  // ~12% AM modulation depth (JIS 6319-4 requires 8-14%)
+    wr_b(0x28, rr_b(0x28) & ~0x88);           // AUX_MOD: use regulator AM, disable resistive AM
+    wr(NFC_AUX_DEF, rr(NFC_AUX_DEF) & ~0x04); // AUX: enable correlator receiver (dis_corr = 0)
+    wr(NFC_RX_CONF1, 0x13);                   // 600 kHz LP + 12-80 kHz HP filter for 212 kbps FeliCa
+    wr(0x0C, 0x3D);                           // RX_CONF2: AM/PM demod, dynamic squelch, AGC on
+    wr(0x0D, 0x00);                           // RX_CONF3: full gain
+    wr(0x0E, 0x00);                           // RX_CONF4: no gain reduction
+    wr_b(0x0C, 0x54);                         // CORR_CONF1: ST RFAL NFC-F 212 correlator
+    wr_b(0x0D, 0x00);                         // CORR_CONF2: default (424 kbps off)
+  }
   wr(NFC_MODE_DEF, mode_def); wr(NFC_BIT_RATE, bit_rate);
   cmd(NFC_CMD_RESET_GAIN); cmd(NFC_CMD_CLEAR_FIFO);
   wr(NFC_OP_CTRL, 0x80 | 0x40 | 0x08); delay(5);
   cmd(NFC_CMD_FIELD_ON); delay(10);
 }
-inline void nfcv_restore_isoa() {   // back to open()'s ISO14443-A tail
+inline void nfcv_restore_isoa() {   // back to open()'s ISO14443-A tail (including analog regs)
   cmd(NFC_CMD_STOP_ALL);
+  wr(NFC_TX_DRIVER, 0xD0);
+  wr(NFC_RX_CONF1, 0x04); wr(0x0C, 0xBD); wr(0x0D, 0x00); wr(0x0E, 0x00);
+  wr_b(0x0C, 0x51); wr_b(0x0D, 0x00);
   wr(NFC_MODE_DEF, 0x09); wr(NFC_BIT_RATE, 0x00); wr(NFC_ISO14443A, 0x00);
   cmd(NFC_CMD_RESET_GAIN); cmd(NFC_CMD_CLEAR_FIFO);
   wr(NFC_OP_CTRL, 0x80 | 0x40 | 0x08); delay(5);
   cmd(NFC_CMD_FIELD_ON); delay(10);
 }
-inline bool felica_poll(uint8_t idm[8], uint8_t pmm[8]) {   // V1 nfcv_felica_poll
+inline bool felica_poll(uint8_t idm[8], uint8_t pmm[8], uint16_t* sc_out = nullptr) {
   nfcv_set_mode(NFCV_MODE_FELICA, NFCV_RATE_212);
-  uint8_t c[] = {0x06,0x00,0xFF,0xFF,0x01,0x00}; int rl = 0;
-  uint8_t* rx = transceive(c, sizeof c, &rl, 60); bool ok = false;
-  if (rx && rl >= 18 && rx[1] == 0x01) { memcpy(idm, rx+2, 8); memcpy(pmm, rx+10, 8); ok = true; }
-  nfcv_restore_isoa(); return ok;
+  // Do NOT include the leading FeliCa length byte (0x06): ST25R3916 auto-prepends LEN
+  // and appends CRC when transceive() sends NFC_CMD_TX_CRC (0xC4).
+  uint8_t req_sc[] = {0x00, 0xFF, 0xFF, 0x01, 0x00};   // SENSF_REQ: wildcard SC, RC=0x01 (request System Code)
+  int rl = 0;
+  uint8_t* rx = transceive(req_sc, sizeof req_sc, &rl, 60);
+  if (!rx || rl < 18 || rx[1] != 0x01) {
+    // Fallback for cards that ignore RC=0x01: poll with RC=0x00 (no request data).
+    uint8_t req_basic[] = {0x00, 0xFF, 0xFF, 0x00, 0x00};
+    rx = transceive(req_basic, sizeof req_basic, &rl, 60);
+  }
+  bool ok = false;
+  if (rx && rl >= 18 && rx[1] == 0x01) {
+    memcpy(idm, rx + 2, 8);
+    memcpy(pmm, rx + 10, 8);
+    if (sc_out) *sc_out = (rl >= 20 && rx[0] >= 0x14) ? (uint16_t)(((uint16_t)rx[18] << 8) | rx[19]) : 0;
+    ok = true;
+  }
+  nfcv_restore_isoa();
+  return ok;
+}
+inline const char* felicaTypeName(uint16_t sc) {
+  if (sc == 0x88B4) return "FeliCa Lite / Lite-S";
+  if (sc == 0x0003) return "FeliCa (Suica/Transit)";
+  if (sc == 0xFE00) return "FeliCa (Common Area)";
+  if (sc == 0x12FC) return "NFC-F (NDEF)";
+  return "FeliCa (NFC-F)";
+}
+
+// ---- FeliCa Lite-S (RC-S966) CRC-16 + readable memory block dumper ----
+struct FelicaBlock {
+  uint8_t addr;
+  bool    valid;
+  uint8_t data[16];
+};
+static constexpr int FELICA_LITES_MAX_BLOCKS = 24;
+// Readable Lite-S blocks (SPAD0-13 + REG + system info blocks).
+// Skips write-only CK (0x87) and dynamic MAC/CRC blocks (0x81, 0x91, 0xA0).
+static constexpr uint8_t FELICA_LITES_ADDRS[FELICA_LITES_MAX_BLOCKS] = {
+  0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+  0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
+  0x80, 0x82, 0x83, 0x84, 0x85, 0x86, 0x88, 0x90, 0x92
+};
+// Flipper Zero FelicaFileSystem 28-block slot order (matches flipperzero-firmware felica.h).
+static constexpr int FELICA_FLIPPER_BLOCKS = 28;
+static constexpr uint8_t FELICA_FLIPPER_ADDRS[FELICA_FLIPPER_BLOCKS] = {
+  0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+  0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
+  0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
+  0x90, 0x91, 0x92, 0xA0
+};
+// Human-readable IC name from PMm[1] (IC Type), matching Flipper Zero's felica_get_ic_name().
+inline const char* felicaIcTypeName(const uint8_t pmm[8]) {
+  switch (pmm[1]) {
+    case 0xF0: return "FeliCa Lite RC-S965";
+    case 0xF1: return "FeliCa Lite-S RC-S966";
+    case 0xF2: return "FeliCa Link RC-S967, Lite-S Mode or Lite-S HT Mode";
+    case 0xE0: return "FeliCa Plug RC-S926, NFC Dynamic Tag";
+    case 0xE1: return "FeliCa Link RC-S967, Plug Mode";
+    case 0x0B: return "FeliCa Standard RC-S9X4, Japan Transit IC";
+    case 0x0C: return "FeliCa Standard RC-S954";
+    case 0x0D: return "FeliCa Standard RC-S960";
+    case 0x20: return "FeliCa Standard RC-S962";
+    case 0x31: return "FeliCa Standard RC-S104, Japan Transit IC";
+    case 0x32: return "FeliCa Standard RC-SA00/1";
+    case 0x36: return "FeliCa Standard RC-SA04/1, Japan Transit IC";
+    default:
+      if (pmm[1] >= 0x10 && pmm[1] <= 0x1F) return "FeliCa Mobile IC";
+      if (pmm[1] <= 0x48 || pmm[1] == 0xA2) return "FeliCa Standard";
+      return "FeliCa";
+  }
+}
+// Standard FeliCa CRC-16/CCITT (poly 0x1021, init 0x0000, MSB-first).
+inline uint16_t felica_crc16(const uint8_t* data, int len) {
+  uint16_t crc = 0x0000;
+  for (int i = 0; i < len; i++) {
+    crc ^= (uint16_t)data[i] << 8;
+    for (int b = 0; b < 8; b++) crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+  }
+  return crc;
+}
+// Read one 16-byte FeliCa Lite-S block (caller must already be in FeliCa 212 kbps mode).
+inline bool felica_read_block(const uint8_t idm[8], uint8_t blk_addr, uint8_t out16[16]) {
+  // No leading LEN byte: transceive() uses NFC_CMD_TX_CRC which auto-prepends LEN.
+  uint8_t tx[15];
+  tx[0] = 0x06;                          // Read Without Encryption
+  memcpy(tx + 1, idm, 8);
+  tx[9]  = 0x01;                         // 1 service
+  tx[10] = 0x0B; tx[11] = 0x00;          // Service Code 0x000B (read-only, little-endian)
+  tx[12] = 0x01;                         // 1 block
+  tx[13] = 0x80; tx[14] = blk_addr;      // 2-byte block list element (service idx 0)
+  int rl = 0;
+  uint8_t* rx = transceive(tx, sizeof(tx), &rl, 40);
+  if (rx && rl >= 29 && rx[1] == 0x07 && memcmp(rx + 2, idm, 8) == 0 &&
+      rx[10] == 0x00 && rx[11] == 0x00 && rx[12] >= 1) {
+    memcpy(out16, rx + 13, 16);
+    return true;
+  }
+  return false;
+}
+// Dump all readable blocks from a FeliCa Lite-S card (returns count of valid blocks).
+inline int felica_dump_lites(const uint8_t idm[8], FelicaBlock* blocks, int max_blocks, uint16_t* sc_inout = nullptr) {
+  int count = (max_blocks < FELICA_LITES_MAX_BLOCKS) ? max_blocks : FELICA_LITES_MAX_BLOCKS;
+  nfcv_set_mode(NFCV_MODE_FELICA, NFCV_RATE_212);
+  int ok = 0;
+  for (int i = 0; i < count; i++) {
+    uint8_t addr = FELICA_LITES_ADDRS[i];
+    blocks[i].addr = addr;
+    blocks[i].valid = false;
+    memset(blocks[i].data, 0, 16);
+    if (felica_read_block(idm, addr, blocks[i].data)) {
+      blocks[i].valid = true;
+      ok++;
+      if (addr == 0x85 && sc_inout && *sc_inout == 0) {
+        *sc_inout = (uint16_t)(((uint16_t)blocks[i].data[0] << 8) | blocks[i].data[1]);
+      }
+    } else if (i == 0) {
+      // Quick probe for non-Lite-S cards (e.g. transit cards) so we don't stall on 24 timeouts.
+      uint8_t tmp[16];
+      if (!felica_read_block(idm, 0x82, tmp)) break;
+    }
+  }
+  nfcv_restore_isoa();
+  return ok;
 }
 inline bool isob_poll(uint8_t pupi[4]) {   // V1 nfcv_isob_poll (REQB -> ATQB)
   nfcv_set_mode(NFCV_MODE_ISO14443B, NFCV_RATE_106);
@@ -494,13 +638,6 @@ inline uint16_t iso15693_crc(const uint8_t* data, int len) {
     for (int b = 0; b < 8; b++) crc = (crc & 1) ? (crc >> 1) ^ 0x8408 : (crc >> 1); }
   return ~crc;
 }
-#if defined(BOARD_PAPERMONO)
-inline void wr_b(uint8_t reg, uint8_t val) { const uint8_t d[2] = {(uint8_t)(reg & 0x3F), val}; bus_w(0xFB, d, 2); }
-inline uint8_t rr_b(uint8_t reg) { const uint8_t h[2] = {0xFB, (uint8_t)(NFC_OP_READ | (reg & 0x3F))}; uint8_t v = 0; boardI2cRead(NFC_ADDR, h, 2, &v, 1); return v; }
-#else
-inline void wr_b(uint8_t reg, uint8_t val) { sel(); SPI.transfer(0xFB); SPI.transfer(reg & 0x3F); SPI.transfer(val); desel(); }
-inline uint8_t rr_b(uint8_t reg) { sel(); SPI.transfer(0xFB); SPI.transfer(NFC_OP_READ | (reg & 0x3F)); uint8_t v = SPI.transfer(0x00); desel(); return v; }
-#endif
 inline void nfcv15_mode_on() {
   cmd(NFC_CMD_STOP_ALL);
   wr(0x03, 0xE0); wr(0x09, 0x38); wr(0x0B, 0x13); wr(0x0C, 0x2D); wr(0x0D, 0x00); wr(0x0E, 0x00);
@@ -754,6 +891,80 @@ inline String flipperNfc(const CardInfo& c, bool isClassic, const uint8_t* data,
     snprintf(l, sizeof l, isClassic ? "Block %d:" : "Page %d:", r); s += l;
     for (int b = 0; b < rowBytes; b++) { char h[4]; snprintf(h, 4, " %02X", data[r * rowBytes + b]); s += h; }
     s += "\n";
+  }
+  return s;
+}
+
+// Flipper Zero .nfc serializer for FeliCa (Version 4 unified header).
+// Lite/Lite-S uses Data format version 1 (28 slots, 18 bytes each: SF1 SF2 + 16 data bytes)
+// so it loads on all Flipper firmware versions (1.0, release, and dev).
+inline String flipperFelicaNfc(const uint8_t idm[8], const uint8_t pmm[8], uint16_t sc,
+                               const FelicaBlock* blocks, int nblocks) {
+  int validRead = 0;
+  if (blocks && nblocks > 0) {
+    for (int i = 0; i < FELICA_FLIPPER_BLOCKS; i++) {
+      uint8_t addr = FELICA_FLIPPER_ADDRS[i];
+      for (int k = 0; k < nblocks; k++) {
+        if (blocks[k].valid && blocks[k].addr == addr) { validRead++; break; }
+      }
+    }
+  }
+  bool isLite = (pmm[1] == 0xF0 || pmm[1] == 0xF1 || pmm[1] == 0xF2 || validRead > 0);
+
+  String s;
+  s.reserve(2400);
+  s += "Filetype: Flipper NFC device\n";
+  s += "Version: 4\n";
+  s += "Device type: FeliCa\n";
+  char line[80];
+  snprintf(line, sizeof(line), "UID: %02X %02X %02X %02X %02X %02X %02X %02X\n",
+           idm[0], idm[1], idm[2], idm[3], idm[4], idm[5], idm[6], idm[7]);
+  s += line;
+  s += "# FeliCa specific data\n";
+  snprintf(line, sizeof(line), "Data format version: %d\n", isLite ? 1 : 2);
+  s += line;
+  snprintf(line, sizeof(line), "Manufacture id: %02X %02X %02X %02X %02X %02X %02X %02X\n",
+           idm[0], idm[1], idm[2], idm[3], idm[4], idm[5], idm[6], idm[7]);
+  s += line;
+  snprintf(line, sizeof(line), "Manufacture parameter: %02X %02X %02X %02X %02X %02X %02X %02X\n",
+           pmm[0], pmm[1], pmm[2], pmm[3], pmm[4], pmm[5], pmm[6], pmm[7]);
+  s += line;
+  s += "IC Type: ";
+  s += felicaIcTypeName(pmm);
+  s += "\n\n";
+
+  if (isLite) {
+    s += "# Felica Lite specific data\n";
+    snprintf(line, sizeof(line), "Blocks total: %d\nBlocks read: %d\n", FELICA_FLIPPER_BLOCKS, validRead);
+    s += line;
+    for (int i = 0; i < FELICA_FLIPPER_BLOCKS; i++) {
+      uint8_t addr = FELICA_FLIPPER_ADDRS[i];
+      const FelicaBlock* found = nullptr;
+      if (blocks && nblocks > 0) {
+        for (int k = 0; k < nblocks; k++) {
+          if (blocks[k].valid && blocks[k].addr == addr) { found = &blocks[k]; break; }
+        }
+      }
+      if (found) {
+        char bl[80];
+        int p = snprintf(bl, sizeof(bl), "Block %d: 00 00", i);
+        for (int j = 0; j < 16; j++) p += snprintf(bl + p, sizeof(bl) - p, " %02X", found->data[j]);
+        s += bl;
+        s += "\n";
+      } else {
+        // Mark unread or write-only blocks (such as CK 0x87 and dynamic MAC blocks) with SF1=01 SF2=A8.
+        snprintf(line, sizeof(line), "Block %d: 01 A8 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n", i);
+        s += line;
+      }
+    }
+  } else {
+    s += "# Felica Standard specific data\n";
+    snprintf(line, sizeof(line), "System found: %d\n", sc ? 1 : 0);
+    s += line;
+    if (sc) {
+      snprintf(line, sizeof(line), "\nSystem 00: %04X\nArea found: 0\nService found: 0\nPublic blocks read: 0\n", sc);
+      s += line;
+    }
   }
   return s;
 }
@@ -1448,6 +1659,105 @@ inline void emul_stop() {
   cmd(NFC_CMD_STOP_ALL);
   wr(NFC_MODE_DEF, 0x09);                         // back to NFC-A initiator default
   wr(NFC_OP_CTRL, 0x80);
+}
+
+// ---- ST25R3916 FeliCa (NFC-F) passive-target emulation helpers ----
+inline void emul_write_ptf_mem(const uint8_t* buf, int len) {
+#if defined(BOARD_PAPERMONO)
+  bus_w(NFC_PT_F_LOAD, buf, len);
+#else
+  sel();
+  SPI.transfer(NFC_PT_F_LOAD);                    // 0xA8 = load PT memory F-config
+  for (int i = 0; i < len; i++) SPI.transfer(buf[i]);
+  desel();
+#endif
+}
+inline void emul_write_pt_tsn(const uint8_t* buf, int len) {
+#if defined(BOARD_PAPERMONO)
+  bus_w(NFC_PT_TSN_LOAD, buf, len);
+#else
+  sel();
+  SPI.transfer(NFC_PT_TSN_LOAD);                  // 0xAC = load PT memory TSN random table
+  for (int i = 0; i < len; i++) SPI.transfer(buf[i]);
+  desel();
+#endif
+}
+// Enter ST25R3916 NFC-F (FeliCa 212 kbps) passive target mode.
+// Hardware automatically answers SENSF_REQ (polling) using PT memory F-config.
+inline void emul_felica_start(const uint8_t idm[8], const uint8_t pmm[8], uint16_t sc) {
+  cmd(NFC_CMD_STOP_ALL);
+  cmd(NFC_CMD_SET_DEFAULT);
+  wr(NFC_IO_CFG1, 0x07); wr(NFC_IO_CFG2, 0x04); wr(NFC_PT_MOD, 0x0F);
+  wr(NFC_ANT_TUNE1, 0x82); wr(NFC_ANT_TUNE2, 0x82);
+  wr(NFC_OP_CTRL, 0x80 | 0x40 | 0x03);            // en | rx_en | en_fd_auto_efd (field OFF: reader powers us)
+  wr(NFC_MODE_DEF, 0x80 | 0x20 | 0x04);           // targ | om_targ_nfcf | tr_am = 0xA4
+  wr(NFC_BIT_RATE, 0x11);                         // 212 kbps TX/RX
+  wr(NFC_RX_CONF1, 0x13);                         // 600 kHz LP + 12-80 kHz HP for 212 kbps FeliCa
+  wr(0x0C, 0x2D);                                 // RX_CONF2: sqm_dyn | agc_en | agc_m | agc6_3
+  wr(0x0D, 0x00); wr(0x0E, 0x00);                 // RX_CONF3/4: full gain
+  wr(NFC_TX_DRIVER, 0xF0);                        // 40% load modulation driver (Flipper ST25R3916 listener)
+  wr_b(0x0C, 0x54);                               // CORR_CONF1: corr_s6 | corr_s4 | corr_s2
+  wr_b(0x0D, 0x00);                               // CORR_CONF2: 424 kbps off
+  wr(NFC_MASK_RX_TMR, 0x02);
+  cmd(NFC_CMD_STOP_ALL);
+  wr(NFC_MASK_IRQ, 0x00); wr(NFC_MASK_TIMER, 0x00); wr(NFC_MASK_TARGET, 0x00);
+  wr(NFC_PASS_TGT, 0x20 | 0x08 | 0x01);           // fdel_1 | d_ac_ap2p | d_106_ac_a (d_212_424_1r=0 -> HW auto SENSF_RES)
+  uint16_t sys = sc ? sc : 0x88B4;
+  uint8_t pt[21] = {0};
+  pt[0] = (uint8_t)(sys >> 8);
+  pt[1] = (uint8_t)(sys & 0xFF);
+  pt[2] = 0x01;                                   // SENSF_RES response code
+  memcpy(pt + 3, idm, 8);
+  memcpy(pt + 11, pmm, 8);
+  pt[19] = 0x00; pt[20] = 0x00;                   // RD: keep 212 kbps (no auto bitrate switch)
+  emul_write_ptf_mem(pt, 21);
+  static const uint8_t tsn[12] = {0x12,0x34,0x56,0x78,0x9A,0xBC,0xDF,0x21,0x43,0x65,0x87,0xA9};
+  emul_write_pt_tsn(tsn, 12);
+  rr(NFC_IRQ_MAIN); rr(NFC_IRQ_TIMER); rr(NFC_IRQ_ERR); rr(NFC_IRQ_TGT);
+  cmd(NFC_CMD_GOTO_SENSE);                        // 0xCD - arm FeliCa passive target
+}
+// Exit FeliCa target mode and re-run open() so all reader registers return to clean defaults.
+inline void emul_felica_stop() {
+  cmd(NFC_CMD_STOP_ALL);
+  wr(NFC_OP_CTRL, 0x80);
+  s_opened = false;
+  open();
+}
+// Transmit a raw FeliCa response frame (adds LEN byte and CRC-16, sends via TX_NO_CRC).
+inline bool emul_felica_tx(const uint8_t* payload, int payload_len) {
+  if (payload_len <= 0 || payload_len > 250) return false;
+  uint8_t frame[256];
+  frame[0] = (uint8_t)(payload_len + 1);          // LEN includes itself, excludes 2-byte CRC
+  memcpy(frame + 1, payload, payload_len);
+  uint16_t crc = felica_crc16(frame, payload_len + 1);
+  frame[payload_len + 1] = (uint8_t)(crc >> 8);
+  frame[payload_len + 2] = (uint8_t)(crc & 0xFF);
+  int total = payload_len + 3;
+  cmd(NFC_CMD_CLEAR_FIFO);
+  fifo_w(frame, total);
+  set_tx_len(total);
+  rr(NFC_IRQ_MAIN);
+  cmd(NFC_CMD_TX_NO_CRC);                         // 0xC5: raw frame (we already put LEN + CRC)
+  unsigned long dl = millis() + 25;
+  while (millis() < dl) {
+    if (rr(NFC_IRQ_MAIN) & 0x08) return true;     // TXE
+    delayMicroseconds(50);
+  }
+  return false;
+}
+// Fast passive-target poll for FeliCa commands (50 us cadence for tight response timing).
+inline int emul_felica_poll(uint8_t* buf, int max_len, int timeout_ms, uint8_t* timer_irq, uint8_t* tgt_irq) {
+  unsigned long deadline = millis() + timeout_ms;
+  while (millis() < deadline) {
+    uint8_t m  = rr(NFC_IRQ_MAIN);
+    uint8_t tm = rr(NFC_IRQ_TIMER);
+    uint8_t tg = rr(NFC_IRQ_TGT);
+    if (timer_irq) *timer_irq |= tm;
+    if (tgt_irq)   *tgt_irq   |= tg;
+    if (m & 0x10) return fifo_r(buf, max_len);    // RXE
+    delayMicroseconds(50);
+  }
+  return 0;
 }
 
 // Load-modulated TX with CRC (target/emulation mode). Waits for TXE. V1 nfc_emul_tx.
@@ -2962,8 +3272,13 @@ void nfcSerialConsole(const String& rawArgs) {
     if (calypso::dbg_reqb(pupi, &fsci)) Serial.printf("[B] PUPI %02X%02X%02X%02X  FSCI %d\n", pupi[0], pupi[1], pupi[2], pupi[3], fsci);
     else Serial.println("[B] none");
     calypso::caly_isob_end();
-    uint8_t idm[8], pmm[8];
-    if (felica_poll(idm, pmm)) { Serial.print("[F] IDm "); for (int i = 0; i < 8; i++) Serial.printf("%02X", idm[i]); Serial.println(); }
+    uint8_t idm[8], pmm[8]; uint16_t sc = 0;
+    if (felica_poll(idm, pmm, &sc)) {
+      Serial.print("[F] IDm "); for (int i = 0; i < 8; i++) Serial.printf("%02X", idm[i]);
+      Serial.print("  PMm "); for (int i = 0; i < 8; i++) Serial.printf("%02X", pmm[i]);
+      if (sc) Serial.printf("  SC %04X", sc);
+      Serial.println();
+    }
     else Serial.println("[F] none");
     Serial.println("[V] ISO15693: stream-mode (not polled)");
     return;
@@ -3635,7 +3950,7 @@ class CapNfcModule : public Module {
           // re-entered (open() re-inits). The serial console already does this per command; mirror it
           // here so launching another NFC feature works without leaving the menu. (hatOk_ -> open.)
           if (hatOk_) nfcv_restore_isoa();
-          if (sel_ == 0)       { state_ = READ;   dirty_ = true; }   // Read Tag
+          if (sel_ == 0)       { state_ = READ;   readPollDiv_ = 0; dirty_ = true; }   // Read Tag
           else if (sel_ == 1)  { state_ = SAVED;  dirty_ = true; }   // Saved Tags (SD browser)
           else if (sel_ == 7)  { state_ = UL;     dirty_ = true; mfStarted_ = false; }  // Ultralight/NTAG
           else if (sel_ == 8)  { state_ = VFB;    dirty_ = true; subDone_ = false; }    // ISO-V/F/B Scan
@@ -3682,26 +3997,54 @@ class CapNfcModule : public Module {
       // EMV Reader), instead of only the generic UID/type card.
       if (c.valid) {
         card_ = c;
+        readPollDiv_ = 0;
         if (c.sak & 0x20) {          // ISO14443-4 (EMV / smartcard) -> full EMV decode (== EMV Reader)
           state_ = EMV; subDone_ = false; dirty_ = true;
         } else {                     // NTAG/Ultralight (page read + NDEF URL/tel/mailto/Text decode) and
           analyzeTag(ctx); state_ = FOUND; dirty_ = true;   // MIFARE Classic (read-all) -> identify on FOUND
         }
+      } else {
+        // Interleave a FeliCa (NFC-F) poll every 3rd miss so Read Tag also detects Aime / FeliCa cards.
+        if (++readPollDiv_ >= 3) {
+          readPollDiv_ = 0;
+          if (felica_poll(felicaIdm_, felicaPmm_, &felicaSc_)) {
+            felicaBlocksOk_ = 0;
+            if (felicaSc_ == 0x88B4 || felicaSc_ == 0) {
+              felicaBlocksOk_ = felica_dump_lites(felicaIdm_, felicaBlocks_, FELICA_LITES_MAX_BLOCKS, &felicaSc_);
+            }
+            state_ = FOUND_FELICA;
+            dirty_ = true;
+            return Tick::CONTINUE;
+          }
+        } else {
+          delay(60);
+        }
       }
-      else delay(120);
       return Tick::CONTINUE;
     }
     if (state_ == FOUND) {
       if (dirty_) { drawFound(ctx); dirty_ = false; }
       // V1 analysis screen keys (ino:53204-53303): ENTER=Save (per-tag .txt),
       // F=.nfc Flipper export, E=Emulate UID (120s target), BACK=Rescan.
-      if (ctx.nav == Nav::BACK)   { state_ = READ; dirty_ = true; return Tick::CONTINUE; }   // rescan
+      if (ctx.nav == Nav::BACK)   { state_ = READ; readPollDiv_ = 0; dirty_ = true; return Tick::CONTINUE; }   // rescan
       if (ctx.nav == Nav::SELECT) { saveTag(ctx); return Tick::CONTINUE; }                   // ENTER = save tag file
       if (ctx.key == 'e' || ctx.key == 'E' || ctx.nav == Nav::UP) {   // UP = Nav alias for 'E' (keyboard-less devices; SELECT=save/BACK=rescan are taken)
         emulateUid(ctx, card_.uid, card_.uid_len, card_.atqa, card_.sak, true);
-        state_ = READ; dirty_ = true; return Tick::CONTINUE;                                 // E = emulate, then rescan
+        state_ = READ; readPollDiv_ = 0; dirty_ = true; return Tick::CONTINUE;                                 // E = emulate, then rescan
       }
       if (ctx.key == 'f' || ctx.key == 'F' || ctx.nav == Nav::DOWN) { exportFlipperFound(ctx); return Tick::CONTINUE; }  // F / DOWN (Nav alias) = .nfc export
+      return Tick::CONTINUE;
+    }
+    if (state_ == FOUND_FELICA) {
+      if (dirty_) { drawFoundFelica(ctx); dirty_ = false; }
+      if (ctx.nav == Nav::BACK)   { state_ = READ; readPollDiv_ = 0; dirty_ = true; return Tick::CONTINUE; }
+      if (ctx.nav == Nav::SELECT) { saveFelicaTag(ctx); return Tick::CONTINUE; }
+      if (ctx.key == 'e' || ctx.key == 'E' || ctx.nav == Nav::UP) {
+        emulateFelica(ctx, felicaIdm_, felicaPmm_, felicaSc_, felicaBlocks_, FELICA_LITES_MAX_BLOCKS, felicaBlocksOk_);
+        state_ = READ; readPollDiv_ = 0; dirty_ = true;
+        return Tick::CONTINUE;
+      }
+      if (ctx.key == 'f' || ctx.key == 'F' || ctx.nav == Nav::DOWN) { exportFlipperFelica(ctx); return Tick::CONTINUE; }
       return Tick::CONTINUE;
     }
     if (state_ == SAVED)  return modeSaved(ctx);
@@ -3728,9 +4071,9 @@ class CapNfcModule : public Module {
     if (ctx.nav == Nav::BACK) { nfcv_restore_isoa(); cmd(NFC_CMD_STOP_ALL); state_ = MENU; dirty_ = true; return Tick::CONTINUE; }
     if (subDone_ && ctx.nav != Nav::SELECT) return Tick::CONTINUE;
     subDone_ = true;
-    uint8_t pupi[4], idm[8], pmm[8], viso[8];
+    uint8_t pupi[4], idm[8], pmm[8], viso[8]; uint16_t sc = 0;
     bool b = isob_poll(pupi);
-    bool f = felica_poll(idm, pmm);
+    bool f = felica_poll(idm, pmm, &sc);
     bool v = iso15693_inventory(viso);   // V1 ISO15693 inventory attempt (stream-mode; often empty on HW)
     d.clear(color::Black);
     d.fillRect(0, 0, W, 14, 0x0841); d.setText(0xFC00, 0x0841, 1.0f); d.text(2, 3, "ISO-V/F/B Scan");
@@ -3750,7 +4093,8 @@ class CapNfcModule : public Module {
     y += 16;
     if (f) { d.setText(color::Green, color::Black, 1.0f);
       String s = "PMm "; char bb[4]; for (int i = 0; i < 8; i++) { snprintf(bb, sizeof bb, "%02X", pmm[i]); s += bb; }
-      d.text(58, y, s.c_str()); y += 16; }
+      d.text(58, y, s.c_str()); y += 16;
+      if (sc) { snprintf(l, sizeof l, "SC  %04X", sc); d.text(58, y, l); y += 16; } }
     // ISO-V (ISO15693 inventory; UID shown MSB-first)
     d.setText(color::Cyan, color::Black, 1.0f); d.text(4, y, "ISO-V:");
     if (v) { d.setText(color::Green, color::Black, 1.0f);
@@ -5571,25 +5915,93 @@ class CapNfcModule : public Module {
     String info_lines[20]; int info_count = 0;
     String block_lines[80]; int block_count = 0;
     uint8_t emu_uid[10]; int emu_len = 0;
+    uint8_t emu_idm[8] = {0}, emu_pmm[8] = {0}; uint16_t emu_sc = 0;
+    bool has_felica = false, is_flipper_felica = false;
+    FelicaBlock emu_fblks[FELICA_FLIPPER_BLOCKS] = {}; int emu_fnblks = 0;
+    // Parse space-separated hex byte pairs, stopping cleanly at any non-hex character.
+    auto parseHex = [](const String& s, uint8_t* out, int maxBytes) -> int {
+      int pos = 0, cnt = 0, len = (int)s.length();
+      while (pos < len && cnt < maxBytes) {
+        while (pos < len && (s[pos] == ' ' || s[pos] == '\t')) pos++;
+        if (pos + 1 >= len) break;
+        int hi = fnfc_hexval(s[pos]);
+        int lo = (hi >= 0) ? fnfc_hexval(s[pos + 1]) : -1;
+        if (hi < 0 || lo < 0) break;
+        out[cnt++] = (uint8_t)((hi << 4) | lo);
+        pos += 2;
+      }
+      return cnt;
+    };
     {
       fs::File f = storage().open(path.c_str(), "r", false);
       if (f) {
         while (f.available()) {
           String line = f.readStringUntil('\n'); line.trim();
           if (line.startsWith("Block ") && block_count < 80) block_lines[block_count++] = line;
-          else if (line.length() > 0 && info_count < 20) info_lines[info_count++] = line;
-          if (line.startsWith("UID:") && emu_len == 0) {
-            String us = line.substring(4); us.trim(); int pos = 0;
-            while (pos < (int)us.length() && emu_len < 10) {
-              while (pos < (int)us.length() && us[pos] == ' ') pos++;
-              if (pos + 1 < (int)us.length()) { emu_uid[emu_len++] = (uint8_t)strtol(us.substring(pos, pos + 2).c_str(), NULL, 16); pos += 2; }
-              else break;
+          else if (line.length() > 0 && line[0] != '#' && info_count < 20) info_lines[info_count++] = line;
+          if (line.startsWith("Device type:")) {
+            String dt = line.substring(12); dt.trim();
+            if (dt.equalsIgnoreCase("FeliCa")) is_flipper_felica = true;
+          } else if (line.startsWith("UID:") && emu_len == 0) {
+            emu_len = parseHex(line.substring(4), emu_uid, 10);
+          } else if (line.startsWith("IDm:") && !has_felica) {
+            if (parseHex(line.substring(4), emu_idm, 8) == 8) has_felica = true;
+          } else if (line.startsWith("Manufacture id:") && !has_felica) {
+            if (parseHex(line.substring(15), emu_idm, 8) == 8) { has_felica = true; is_flipper_felica = true; }
+          } else if (line.startsWith("PMm:")) {
+            parseHex(line.substring(4), emu_pmm, 8);
+          } else if (line.startsWith("Manufacture parameter:")) {
+            parseHex(line.substring(22), emu_pmm, 8);
+          } else if (line.startsWith("System Code:")) {
+            String us = line.substring(12); us.trim();
+            if (us.length() > 0 && !us.equalsIgnoreCase("none")) emu_sc = (uint16_t)strtol(us.c_str(), NULL, 16);
+          } else if (is_flipper_felica && emu_sc == 0 && line.startsWith("System 00:")) {
+            String us = line.substring(10); us.trim();
+            if (us.length() >= 4) emu_sc = (uint16_t)strtol(us.substring(0, 4).c_str(), NULL, 16);
+          } else if (has_felica && line.startsWith("Block ") && emu_fnblks < FELICA_FLIPPER_BLOCKS) {
+            int colon = line.indexOf(':');
+            if (colon > 6) {
+              String idxStr = line.substring(6, colon);
+              String ds = line.substring(colon + 1); ds.trim();
+              if (is_flipper_felica) {
+                // Flipper FeliCa Lite .nfc: decimal slot index 0..27 with 18 bytes (SF1 SF2 + 16 data bytes).
+                bool allDigits = idxStr.length() > 0;
+                for (int i = 0; i < (int)idxStr.length(); i++) {
+                  if (idxStr[i] < '0' || idxStr[i] > '9') { allDigits = false; break; }
+                }
+                if (allDigits) {
+                  int idx = idxStr.toInt();
+                  uint8_t raw[18] = {0};
+                  int cnt = parseHex(ds, raw, 18);
+                  if (idx >= 0 && idx < FELICA_FLIPPER_BLOCKS && cnt == 18 && raw[0] == 0x00 && raw[1] == 0x00) {
+                    uint8_t addr = FELICA_FLIPPER_ADDRS[idx];
+                    emu_fblks[emu_fnblks].addr = addr;
+                    emu_fblks[emu_fnblks].valid = true;
+                    memcpy(emu_fblks[emu_fnblks].data, raw + 2, 16);
+                    emu_fnblks++;
+                    if (addr == 0x85 && emu_sc == 0) {
+                      emu_sc = (uint16_t)(((uint16_t)raw[2] << 8) | raw[3]);
+                    }
+                  }
+                }
+              } else {
+                // Evil-M5Project .txt format: hex block address with 16 data bytes.
+                uint8_t addr = (uint8_t)strtol(idxStr.c_str(), NULL, 16);
+                uint8_t data[16] = {0};
+                if (parseHex(ds, data, 16) == 16) {
+                  emu_fblks[emu_fnblks].addr = addr;
+                  emu_fblks[emu_fnblks].valid = true;
+                  memcpy(emu_fblks[emu_fnblks].data, data, 16);
+                  emu_fnblks++;
+                }
+              }
             }
           }
         }
         f.close();
       }
     }
+    if (is_flipper_felica && !has_felica && emu_len == 8) { memcpy(emu_idm, emu_uid, 8); has_felica = true; }
     String fn = path.substring(path.lastIndexOf('/') + 1);
     String hdr = fn.length() > 30 ? fn.substring(0, 30) : fn;
     bool show_blocks = false; int blk_scroll = 0, info_scroll = 0;
@@ -5630,7 +6042,11 @@ class CapNfcModule : public Module {
       if (show_blocks && n == Nav::DOWN) { int mx = (block_count - 8 > 0) ? (block_count - 8) : 0; blk_scroll += 8; if (blk_scroll > mx) blk_scroll = mx; redraw = true; continue; }
       if (show_blocks && n == Nav::UP)   { blk_scroll -= 8; if (blk_scroll < 0) blk_scroll = 0; redraw = true; continue; }
       if (!show_blocks && (k == 'e' || k == 'E' || n == Nav::SELECT)) {   // SELECT = Nav alias for 'E' (emulate) on keyboard-less devices
-        if (emu_len > 0) emulateUid(ctx, emu_uid, emu_len, 0x0004, 0x08, false);   // V1 emu_atqa/emu_sak
+        if (has_felica) {
+          emulateFelica(ctx, emu_idm, emu_pmm, emu_sc ? emu_sc : 0x88B4, emu_fblks, emu_fnblks, emu_fnblks);
+        } else if (emu_len > 0) {
+          emulateUid(ctx, emu_uid, emu_len, 0x0004, 0x08, false);   // V1 emu_atqa/emu_sak
+        }
         return;
       }
       delay(10);
@@ -5775,7 +6191,7 @@ class CapNfcModule : public Module {
   }
 
  private:
-  enum State { NOHAT, MENU, READ, FOUND, DEFER, MIFARE, UL, VFB, ST25, AMIIBO, RELAY,
+  enum State { NOHAT, MENU, READ, FOUND, FOUND_FELICA, DEFER, MIFARE, UL, VFB, ST25, AMIIBO, RELAY,
                WUID, WCLONE, WNDEF, MFKEY, EMV, DESFIRE, CALYPSO, SAVED };
   static constexpr int kItems = 14;
   // Screen dims. Default to the Cardputer 240x135 and are set live from the display in
@@ -5859,6 +6275,39 @@ class CapNfcModule : public Module {
     d.fillRect(0, H - lay::px(d, 14), W, lay::px(d, 14), 0x0841);
     d.setText(0x5AEB, 0x0841, lay::body(d));
     snprintf(l, sizeof l, "UID len: %d bytes", card_.uid_len); d.text(lay::px(d, 4), H - lay::px(d, 12), l);
+    d.flush();
+  }
+
+  void drawFoundFelica(Context& ctx) {
+    using namespace nfc_hat;
+    Display& d = ctx.display;
+    d.clear(color::Black);
+    d.fillRect(0, 0, W, lay::px(d, 14), 0x0841);
+    d.setText(0xFC00, 0x0841, lay::body(d)); d.text(lay::px(d, 2), lay::px(d, 3), "FeliCa Tag Found!");
+    char l[48];
+    d.setText(color::Green, color::Black, lay::body(d));
+    snprintf(l, sizeof l, "IDm: %02X%02X%02X%02X%02X%02X%02X%02X",
+             felicaIdm_[0], felicaIdm_[1], felicaIdm_[2], felicaIdm_[3],
+             felicaIdm_[4], felicaIdm_[5], felicaIdm_[6], felicaIdm_[7]);
+    d.text(lay::px(d, 10), lay::px(d, 20), l);
+    snprintf(l, sizeof l, "PMm: %02X%02X%02X%02X%02X%02X%02X%02X",
+             felicaPmm_[0], felicaPmm_[1], felicaPmm_[2], felicaPmm_[3],
+             felicaPmm_[4], felicaPmm_[5], felicaPmm_[6], felicaPmm_[7]);
+    d.text(lay::px(d, 10), lay::px(d, 33), l);
+    d.setText(color::Yellow, color::Black, lay::body(d));
+    if (felicaSc_ && felicaBlocksOk_ > 0) snprintf(l, sizeof l, "Sys: %04X  Blocks: %d", felicaSc_, felicaBlocksOk_);
+    else if (felicaSc_)                    snprintf(l, sizeof l, "Sys: %04X", felicaSc_);
+    else if (felicaBlocksOk_ > 0)          snprintf(l, sizeof l, "Sys: none  Blocks: %d", felicaBlocksOk_);
+    else                                   snprintf(l, sizeof l, "Sys: none");
+    d.text(lay::px(d, 10), lay::px(d, 47), l);
+    d.setText(color::White, color::Black, lay::body(d));
+    d.text(lay::px(d, 10), lay::px(d, 60), felicaTypeName(felicaSc_));
+    d.setText(color::Cyan, color::Black, lay::body(d));
+    d.text(lay::px(d, 10), lay::px(d, 78), "ENTER=Save  F=.nfc(Flipper)");
+    d.text(lay::px(d, 10), lay::px(d, 91), "E = Emulate  BACK = Rescan");
+    d.fillRect(0, H - lay::px(d, 14), W, lay::px(d, 14), 0x0841);
+    d.setText(0x5AEB, 0x0841, lay::body(d));
+    d.text(lay::px(d, 4), H - lay::px(d, 12), "NFC-F (JIS 6319-4) 212k");
     d.flush();
   }
 
@@ -6072,7 +6521,232 @@ class CapNfcModule : public Module {
     }
     d.flush();
     delay(1500);
-    state_ = READ; dirty_ = true;   // V1 goto read_scan_again
+    state_ = READ; readPollDiv_ = 0; dirty_ = true;   // V1 goto read_scan_again
+  }
+
+  // Save a detected FeliCa (NFC-F) card's IDm, PMm, and System Code to /evil/nfc/.
+  void saveFelicaTag(Context& ctx) {
+    using namespace nfc_hat;
+    Display& d = view_.over(ctx.display);
+    cmd(NFC_CMD_STOP_ALL);   // release the RF field before touching shared-SPI SD
+    char fname[64];
+    snprintf(fname, sizeof fname, "/evil/nfc/felica_%02X%02X%02X%02X%02X%02X%02X%02X.txt",
+             felicaIdm_[0], felicaIdm_[1], felicaIdm_[2], felicaIdm_[3],
+             felicaIdm_[4], felicaIdm_[5], felicaIdm_[6], felicaIdm_[7]);
+    char line[64];
+    String out = "Tech: FeliCa (NFC-F)\n";
+    snprintf(line, sizeof line, "IDm: %02X %02X %02X %02X %02X %02X %02X %02X\n",
+             felicaIdm_[0], felicaIdm_[1], felicaIdm_[2], felicaIdm_[3],
+             felicaIdm_[4], felicaIdm_[5], felicaIdm_[6], felicaIdm_[7]);
+    out += line;
+    snprintf(line, sizeof line, "PMm: %02X %02X %02X %02X %02X %02X %02X %02X\n",
+             felicaPmm_[0], felicaPmm_[1], felicaPmm_[2], felicaPmm_[3],
+             felicaPmm_[4], felicaPmm_[5], felicaPmm_[6], felicaPmm_[7]);
+    out += line;
+    if (felicaSc_) snprintf(line, sizeof line, "System Code: %04X\n", felicaSc_);
+    else           snprintf(line, sizeof line, "System Code: none\n");
+    out += line;
+    out += "Type: "; out += felicaTypeName(felicaSc_); out += "\n";
+    for (int i = 0; i < FELICA_LITES_MAX_BLOCKS; i++) {
+      if (!felicaBlocks_[i].valid) continue;
+      char bl[80];
+      int p = snprintf(bl, sizeof(bl), "Block %02X:", felicaBlocks_[i].addr);
+      for (int j = 0; j < 16; j++) p += snprintf(bl + p, sizeof(bl) - p, " %02X", felicaBlocks_[i].data[j]);
+      out += bl; out += "\n";
+    }
+    bool ok = storage().writeText(fname, out);
+    d.clear(color::Black);
+    d.setText(ok ? color::Green : color::Red, color::Black, 1.0f);
+    d.text(10, 50, ok ? "Saved!" : "SD save failed");
+    if (ok) {
+      d.text(10, 65, fname);
+      if (felicaBlocksOk_ > 0) {
+        char bl[32]; snprintf(bl, sizeof(bl), "%d blocks saved", felicaBlocksOk_);
+        d.text(10, 80, bl);
+      }
+    }
+    d.flush();
+    delay(1500);
+    state_ = READ; readPollDiv_ = 0; dirty_ = true;
+  }
+
+  // F=.nfc(Flipper) export for a detected FeliCa card: write to /evil/nfc/felica_<IDm>.nfc,
+  // show the result for 1.5 s, and stay on the FeliCa analysis screen.
+  void exportFlipperFelica(Context& ctx) {
+    using namespace nfc_hat;
+    Display& d = view_.over(ctx.display);
+    cmd(NFC_CMD_STOP_ALL);   // release the RF field before touching shared-SPI SD
+    char path[64];
+    snprintf(path, sizeof path, "/evil/nfc/felica_%02X%02X%02X%02X%02X%02X%02X%02X.nfc",
+             felicaIdm_[0], felicaIdm_[1], felicaIdm_[2], felicaIdm_[3],
+             felicaIdm_[4], felicaIdm_[5], felicaIdm_[6], felicaIdm_[7]);
+    String s = flipperFelicaNfc(felicaIdm_, felicaPmm_, felicaSc_, felicaBlocks_, FELICA_LITES_MAX_BLOCKS);
+    bool ok = storage().writeText(path, s);
+    d.clear(color::Black);
+    d.setText(ok ? color::Green : color::Red, color::Black, 1.0f);
+    d.text(10, 45, ok ? "Saved .nfc (Flipper)" : ".nfc export failed");
+    if (ok) {
+      d.setText(color::Cyan, color::Black, 1.0f);
+      d.text(10, 62, path);
+      if (felicaBlocksOk_ > 0) {
+        char bl[32];
+        snprintf(bl, sizeof(bl), "%d/%d blocks", felicaBlocksOk_, FELICA_FLIPPER_BLOCKS);
+        d.setText(color::Green, color::Black, 1.0f);
+        d.text(10, 78, bl);
+      }
+    }
+    d.flush();
+    delay(1500);
+    dirty_ = true;   // stay on FOUND_FELICA screen (matches exportFlipperFound)
+  }
+
+  // Emulate a FeliCa (NFC-F) tag in ST25R3916 passive-target mode for up to 120 s.
+  // Hardware handles SENSF_REQ polling automatically; software answers Read Without
+  // Encryption (0x06), Request Response (0x04), Request Service (0x02), and Request System Code (0x0C).
+  void emulateFelica(Context& ctx, const uint8_t idm[8], const uint8_t pmm[8], uint16_t sc,
+                     const nfc_hat::FelicaBlock* blocks, int nblocks, int validBlocks) {
+    using namespace nfc_hat;
+    Display& d = ctx.display;
+    uint16_t sys = sc ? sc : 0x88B4;
+    char l[48];
+    d.clear(color::Black);
+    d.fillRect(0, 0, W, lay::px(d, 14), 0x0841);
+    d.setText(0xFC00, 0x0841, lay::body(d)); d.text(lay::px(d, 2), lay::px(d, 3), "Emulating FeliCa");
+    d.setText(color::Green, color::Black, lay::body(d));
+    snprintf(l, sizeof(l), "IDm: %02X%02X%02X%02X%02X%02X%02X%02X",
+             idm[0], idm[1], idm[2], idm[3], idm[4], idm[5], idm[6], idm[7]);
+    d.text(lay::px(d, 10), lay::px(d, 22), l);
+    d.setText(color::Cyan, color::Black, lay::body(d));
+    snprintf(l, sizeof(l), "Sys: %04X (%d blks)", sys, validBlocks);
+    d.text(lay::px(d, 10), lay::px(d, 38), l);
+    d.setText(color::Yellow, color::Black, lay::body(d));
+    d.text(lay::px(d, 10), lay::px(d, 56), "Target mode active...");
+    d.setText(color::White, color::Black, lay::body(d));
+    d.text(lay::px(d, 10), lay::px(d, 74), "Polls: 0  Reads: 0");
+    d.fillRect(0, H - lay::px(d, 14), W, lay::px(d, 14), 0x0841);
+    d.setText(0x5AEB, 0x0841, lay::body(d)); d.text(lay::px(d, 4), H - lay::px(d, 12), "BACK=stop");
+    d.flush();
+
+    emul_felica_start(idm, pmm, sys);
+    unsigned long deadline = millis() + 120000UL;
+    uint32_t polls = 0, reads = 0, lastPolls = 0, lastReads = 0;
+    uint8_t rx[260];
+
+    while (millis() < deadline) {
+      board().input->update();
+      if (board().input->next() == Nav::BACK) break;
+
+      uint8_t tmr = 0, tgt = 0;
+      int n = emul_felica_poll(rx, sizeof(rx), 30, &tmr, &tgt);
+      if (tgt & 0x08) polls++;                  // WU_F: hardware auto-answered SENSF_REQ
+
+      if (n >= 2) {
+        uint8_t cmd_code = rx[1];
+        if (cmd_code == 0x06 && n >= 14 && memcmp(rx + 2, idm, 8) == 0) {
+          // Read Without Encryption (0x06 -> 0x07)
+          uint8_t num_svc = rx[10];
+          int off = 11 + (int)num_svc * 2;
+          if (num_svc >= 1 && num_svc <= 16 && off < n) {
+            uint8_t num_blk = rx[off++];
+            if (num_blk >= 1 && num_blk <= 12) {
+              uint8_t resp[250];
+              resp[0] = 0x07;
+              memcpy(resp + 1, idm, 8);
+              resp[9] = 0x00; resp[10] = 0x00;   // status flags OK
+              resp[11] = num_blk;
+              bool parsed = true;
+              for (int bi = 0; bi < num_blk; bi++) {
+                if (off >= n) { parsed = false; break; }
+                uint16_t blk = 0xFFFF;
+                if (rx[off] & 0x80) {            // 2-byte block list element
+                  if (off + 1 >= n) { parsed = false; break; }
+                  blk = rx[off + 1];
+                  off += 2;
+                } else {                         // 3-byte block list element
+                  if (off + 2 >= n) { parsed = false; break; }
+                  blk = (uint16_t)rx[off + 1] | ((uint16_t)rx[off + 2] << 8);
+                  off += 3;
+                }
+                uint8_t* dst = resp + 12 + bi * 16;
+                memset(dst, 0, 16);
+                bool found = false;
+                if (blk <= 0xFF) {
+                  for (int k = 0; k < nblocks; k++) {
+                    if (blocks[k].valid && blocks[k].addr == (uint8_t)blk) {
+                      memcpy(dst, blocks[k].data, 16);
+                      found = true;
+                      break;
+                    }
+                  }
+                  if (!found && blk == 0x85) { dst[0] = (uint8_t)(sys >> 8); dst[1] = (uint8_t)(sys & 0xFF); }
+                  else if (!found && blk == 0x83) { memcpy(dst, idm, 8); memcpy(dst + 8, pmm, 8); }
+                }
+              }
+              if (parsed) {
+                emul_felica_tx(resp, 12 + (int)num_blk * 16);
+                reads++;
+              }
+            }
+          }
+        } else if (cmd_code == 0x04 && n >= 10 && memcmp(rx + 2, idm, 8) == 0) {
+          // Request Response (0x04 -> 0x05): report Mode 0
+          uint8_t resp[10];
+          resp[0] = 0x05; memcpy(resp + 1, idm, 8); resp[9] = 0x00;
+          emul_felica_tx(resp, 10);
+        } else if (cmd_code == 0x02 && n >= 13 && memcmp(rx + 2, idm, 8) == 0) {
+          // Request Service (0x02 -> 0x03): advertise RO/RW Lite-S service codes
+          uint8_t cnt = rx[10];
+          if (cnt > 32) cnt = 32;
+          uint8_t resp[10 + 64];
+          resp[0] = 0x03; memcpy(resp + 1, idm, 8); resp[9] = cnt;
+          int rlen = 10;
+          for (int i = 0; i < cnt; i++) {
+            int p = 11 + i * 2;
+            if (p + 1 >= n) break;
+            uint16_t svc = (uint16_t)rx[p] | ((uint16_t)rx[p + 1] << 8);
+            if (svc == 0x0009 || svc == 0x000B) { resp[rlen++] = 0x00; resp[rlen++] = 0x00; }
+            else                                { resp[rlen++] = 0xFF; resp[rlen++] = 0xFF; }
+          }
+          emul_felica_tx(resp, rlen);
+        } else if (cmd_code == 0x0C && n >= 10 && memcmp(rx + 2, idm, 8) == 0) {
+          // Request System Code (0x0C -> 0x0D)
+          uint8_t resp[12];
+          resp[0] = 0x0D; memcpy(resp + 1, idm, 8);
+          resp[9] = 0x01; resp[10] = (uint8_t)(sys >> 8); resp[11] = (uint8_t)(sys & 0xFF);
+          emul_felica_tx(resp, 12);
+        } else if (cmd_code == 0x00 && n >= 6) {
+          // Software fallback if SENSF_REQ arrives while already active
+          uint16_t req_sc = (uint16_t)(((uint16_t)rx[2] << 8) | rx[3]);
+          bool match = (req_sc == 0xFFFF) || (req_sc == sys) ||
+                       ((req_sc & 0xFF00) == 0xFF00 && (req_sc & 0xFF) == (sys & 0xFF)) ||
+                       ((req_sc & 0x00FF) == 0x00FF && (req_sc & 0xFF00) == (sys & 0xFF00));
+          if (match) {
+            uint8_t resp[19];
+            resp[0] = 0x01; memcpy(resp + 1, idm, 8); memcpy(resp + 9, pmm, 8);
+            int rlen = 17;
+            if (rx[4] == 0x01)      { resp[17] = (uint8_t)(sys >> 8); resp[18] = (uint8_t)(sys & 0xFF); rlen = 19; }
+            else if (rx[4] == 0x02) { resp[17] = 0x00; resp[18] = 0x00; rlen = 19; }
+            emul_felica_tx(resp, rlen);
+            polls++;
+          }
+        }
+      }
+
+      if (tmr & 0x08) {                         // EOF: external field dropped, re-arm listener
+        cmd(NFC_CMD_GOTO_SENSE);
+      }
+
+      // Update screen counter only after RF handling/timeout so response timing stays fast.
+      if (polls != lastPolls || reads != lastReads) {
+        lastPolls = polls; lastReads = reads;
+        d.fillRect(lay::px(d, 10), lay::px(d, 74), W - lay::px(d, 20), lay::px(d, 12), color::Black);
+        d.setText(color::White, color::Black, lay::body(d));
+        snprintf(l, sizeof(l), "Polls: %lu  Reads: %lu", (unsigned long)polls, (unsigned long)reads);
+        d.text(lay::px(d, 10), lay::px(d, 74), l);
+        d.flush();
+      }
+    }
+    emul_felica_stop();
   }
 
   bool hatOk_ = false;
@@ -6080,6 +6754,12 @@ class CapNfcModule : public Module {
   State state_ = MENU;
   int  sel_ = 0, start_ = 0;
   nfc_hat::CardInfo card_ = {};
+  uint8_t  felicaIdm_[8] = {0};
+  uint8_t  felicaPmm_[8] = {0};
+  uint16_t felicaSc_ = 0;
+  nfc_hat::FelicaBlock felicaBlocks_[nfc_hat::FELICA_LITES_MAX_BLOCKS] = {};
+  int      felicaBlocksOk_ = 0;
+  uint8_t  readPollDiv_ = 0;
   // MIFARE read-all / UL state (big buffers heap-alloc on enter, free on exit)
   bool mfStarted_ = false;
   bool subDone_ = false;   // one-shot latch for VFB / ST25TB / Amiibo screens
