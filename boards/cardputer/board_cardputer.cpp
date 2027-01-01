@@ -8,6 +8,9 @@
 #include "minimp3_cardputer.h"   // header-only MP3 decode -> PCM -> M5.Speaker.playRaw
 #include "../core/board.h"
 #include "../core/storage.h"     // ledOn setting (V1 restoreConfigParameter("ledOn"))
+#if defined(EVIL_EXT_DISPLAY)
+#include "../core/external_display.h"   // ILI9488 on the Cardputer-ADV EXT header
+#endif
 
 namespace evil {
 
@@ -415,6 +418,9 @@ class CardputerInput : public Input {
 static CardputerDisplay s_display;
 static CardputerInput   s_input;
 static Board            s_board;
+#if defined(EVIL_EXT_DISPLAY)
+static ExternalDisplay  s_extDisplay;   // constructed empty; hardware is touched only in begin()
+#endif
 
 void boardBegin() {
   auto cfg = M5.config();
@@ -442,7 +448,9 @@ void boardBegin() {
   // and move the Grove/HAT UART to RX13/TX15 (the ADV wires the Grove UART there, not G1/G2).
   // Without this the C5-serial / UART-shell talk on GPIO1/2 and never see the companion C5.
   if (M5.getBoard() == m5::board_t::board_M5CardputerADV) {
+#if !defined(EVIL_EXT_DISPLAY)
     pinMode(5, OUTPUT); digitalWrite(5, HIGH);
+#endif
     s_board.pins.hat_a = 13;   // Cardputer-ADV Grove UART RX
     s_board.pins.hat_b = 15;   // Cardputer-ADV Grove UART TX
     s_board.pins.gps_rx = 15;  // GNSS UART2 RX (= gps_pins_mode 1), unchanged
@@ -456,6 +464,18 @@ void boardBegin() {
     // GNSS (15/13, UART1) and C5 (5/6, UART2) then run concurrently on separate UARTs.
     // To hardwire the pins at compile time instead, uncomment:
     //   s_board.pins.c5_rx = 6; s_board.pins.c5_tx = 5; s_board.pins.c5_rst = -1;
+
+#if defined(EVIL_EXT_DISPLAY)
+    // ILI9488 on the EXT header owns GPIO5 (CS), GPIO6 (DC), GPIO3 (RST), GPIO14/40 (SPI).
+    // The HAT rail enable above is therefore not driven in this build; GPIO5/6 are also the
+    // C5 UART defaults, so do not combine the external display with a C5/LoRa cap.
+    if (s_extDisplay.begin()) {
+      s_board.caps |= CAP_EXTERNAL_DISPLAY;
+      Serial.println("[EXT] ILI9488 external display ready (EXT header)");
+    } else {
+      Serial.println("[EXT] ILI9488 init failed");
+    }
+#endif
   }
 
   // NOTE: a resident full-screen canvas was tried here (V1 parity) but it grabs the
@@ -474,6 +494,12 @@ int boardGpsDefaultMode() {
 int boardHwId() { return (int)M5.getBoard(); }
 
 Board& board() { return s_board; }
+
+#if defined(EVIL_EXT_DISPLAY)
+// Secondary (extended) display, or nullptr when the ILI9488 did not initialise.
+// Modules that want it: `extern Display* boardExternalDisplay();` inside namespace evil.
+Display* boardExternalDisplay() { return s_extDisplay.ready() ? &s_extDisplay : nullptr; }
+#endif
 
 int boardBattery() {
   int b = M5.Power.getBatteryLevel();
