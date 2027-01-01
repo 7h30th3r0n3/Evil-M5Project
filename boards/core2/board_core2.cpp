@@ -1430,7 +1430,17 @@ void boardBegin() {
   // MITM-Proxy work here exactly like on the Cardputer/CoreS3. (Classic-ESP32 sticks have no native
   // USB -> they correctly stay without it.)
   s_board.caps = CAP_WIFI | CAP_BLE | CAP_IMU | CAP_SPEAKER | CAP_USB_HOST | CAP_IR | CAP_HAT_BUS | CAP_LORA;
+#if defined(EVIL_SD_CS) && defined(EVIL_SD_SCK) && defined(EVIL_SD_MISO) && defined(EVIL_SD_MOSI)
+  // Optional HAT microSD (e.g. PINGEQUA RF Pack on shared SPI SCK5/MISO4/MOSI6, CS7).
+  // CAP_SD stays cleared so a bare StickS3 skips the 4s SD-missing screen and falls back
+  // to LittleFS via the non-blocking CMD0 soft-probe in Storage::begin().
+  s_board.pins.sd_cs   = EVIL_SD_CS;
+  s_board.pins.sd_sck  = EVIL_SD_SCK;
+  s_board.pins.sd_miso = EVIL_SD_MISO;
+  s_board.pins.sd_mosi = EVIL_SD_MOSI;
+#else
   s_board.pins.sd_cs = s_board.pins.sd_sck = s_board.pins.sd_miso = s_board.pins.sd_mosi = -1;
+#endif
   s_board.pins.gps_rx = 9; s_board.pins.gps_tx = 10;   // StickS3 Grove G9/G10 (TX=G10, user wiring)
   s_board.pins.ir_tx  = 46;                            // StickS3 onboard IR TX (G46; RX=G42)
   s_board.pins.hat_a  = 9; s_board.pins.hat_b = 10;    // UART shell / C5 on the Grove (shares GPS port)
