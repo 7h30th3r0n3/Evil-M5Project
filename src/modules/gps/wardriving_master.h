@@ -19,7 +19,7 @@
 #include "../../core/theme.h"   // theme().taskbarDivider = V1 taskbarDividerColor
 #include "../../core/layout.h"
 #include "gps_core.h"
-#include "../../core/c5_uart.h"
+#include "../../core/c5_companion.h"
 
 // --- shared narrow-panel text clamp (defined once per TU) --------------------------
 // On >=240px panels returns the string unchanged (byte-identical on Cardputer/Core2/...);
@@ -122,12 +122,13 @@ class WardrivingMasterModule : public Module {
     // for ESP-NOW. Read that stream on a SEPARATE UART (UART2 -- GPS owns UART1, the C5 Serial module
     // owns UART1 too) and log those APs to the SAME WiGLE CSV. Gated on cfg "c5_uart_ward" so ESP-NOW
     // setups are unchanged and never get duplicate rows. Pins from c5_rx/c5_tx cfg or board pins.
+    c5_.exit();
     c5on_ = false;
-    c5pins_ = {-1, -1};
     if (storage().cfgInt("c5_uart_ward", 0)) {
-      if (c5uart::openDualRadio(c5ser_, &c5pins_, /*useCache=*/false)) {
-        c5pos_ = 0; c5on_ = true;
-        c5uart::startWardStream(c5ser_);
+      if (c5_.enterDualRadio(/*usePinCache=*/false, /*sendStopOnExit=*/false)) {
+        c5on_ = true;
+        c5_.startWardStream(/*offload5gOnly=*/true);
+        syncC5TimeIfValid();
       }
     }
     storage().mkdirs("/evil/wardriving");
@@ -158,11 +159,11 @@ class WardrivingMasterModule : public Module {
     // "WARD|tick|..." summary) have no bssid=/ssid= and are skipped by parseC5Ward().
     // Per-tick byte budget (sibling wardriving.h caps the same drain at 400): a C5 slave streaming
     // 5GHz WARD lines can keep available() true, and an unbudgeted drain would starve the GPS feed/nav.
-    for (int c5budget = 0; c5on_ && c5ser_.available() && c5budget < 400; ++c5budget) {
-      char c = (char)c5ser_.read();
-      if (c == '\r') continue;
-      if (c == '\n') { c5line_[c5pos_] = 0; if (c5pos_ > 0) parseC5Ward(c5line_); c5pos_ = 0; }
-      else if (c5pos_ + 1 < sizeof(c5line_)) c5line_[c5pos_++] = c; else c5pos_ = 0;
+    if (c5on_) {
+      syncC5TimeIfValid();
+      c5_.drainWardAps(640U, [&](const c5proto::WardApRecord& ap) {
+        ingestWardAp(ap);
+      });
     }
 
     // V1 navigation: ',' screen1, '/' screen2; on screen1 '.'/';' scroll.
@@ -194,7 +195,7 @@ class WardrivingMasterModule : public Module {
     (void)ctx;
     if (!noSd_ && !allocFail_) {
       if (!espFail_) { esp_now_unregister_recv_cb(); esp_now_deinit(); }
-      if (c5on_) { c5uart::closeQuiet(c5ser_, c5pins_, c5uart::currentBoardDesc().isCardputerAdv, /*sendStop=*/false); c5on_ = false; }
+      if (c5on_) { c5_.exit(); c5on_ = false; }
       gps_.end();
       radio().release();
     }
@@ -260,6 +261,30 @@ class WardrivingMasterModule : public Module {
     while (*p && *p != '|' && i + 1 < outsz) out[i++] = *p++;
     out[i] = 0;
     return true;
+  }
+
+  void syncC5TimeIfValid() {
+    if (!c5on_ || c5_.isTimeSynced()) return;
+    TinyGPSPlus& g = gps_.raw();
+    if (g.date.isValid() && g.time.isValid()) {
+      c5_.trySyncGpsUtc(g.date.year(), g.date.month(), g.date.day(),
+                        g.time.hour(), g.time.minute(), g.time.second(),
+                        g.time.centisecond());
+    }
+  }
+
+  void ingestWardAp(const c5proto::WardApRecord& ap) {
+    using namespace wdm;
+    struct_message m{};
+    snprintf(m.bssid, sizeof(m.bssid), "%02X:%02X:%02X:%02X:%02X:%02X",
+             ap.bssid[0], ap.bssid[1], ap.bssid[2], ap.bssid[3], ap.bssid[4], ap.bssid[5]);
+    strncpy(m.ssid, ap.ssid, sizeof(m.ssid) - 1);
+    strncpy(m.encryptionType, ap.enc, sizeof(m.encryptionType) - 1);
+    m.channel = ap.apCh;
+    m.rssi    = ap.rssi;
+    m.boardID = (int)ap.apCh;
+    ingest(m);
+    dirty_ = true;
   }
 
   // Parse a wired-C5 wardriving line "WARD|scan_ch=..|ap_ch=..|rssi=..|enc=..|bssid=..|ssid=.." into a
@@ -384,11 +409,8 @@ class WardrivingMasterModule : public Module {
   }
 
   gpsx::GpsCore gps_;
-  HardwareSerial c5ser_{2};         // dual-radio: wired C5 stream on UART2 (GPS owns UART1)
-  c5uart::PinPair c5pins_{-1, -1};
+  c5comp::CompanionSession c5_;     // dual-radio: RAII wired C5 5GHz session on UART2 (GPS owns UART1)
   bool     c5on_ = false;
-  char     c5line_[200];
-  uint16_t c5pos_ = 0;
   char     logPath_[40] = {0};
   char   (*chSsid_)[20] = nullptr;
   uint16_t* chSeen_     = nullptr;
